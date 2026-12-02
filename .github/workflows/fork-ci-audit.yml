@@ -34,13 +34,13 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
 
       # The UI suites run `next start` against a production build; build it here so they all see the same one.
       - run: npx next build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       - name: Suites seen green on Windows (plain)
         run: |
           node scripts/test-app-change-ui.mjs
@@ -155,8 +155,7 @@ jobs:
       # The audit's failing suites that pass on the Windows PC now, each under the condition the audit
       # gives it. Unlike the steps above, every suite here runs even after one fails, and each result is
       # printed, so one failure hides none of the others. Linux is observed here, not assumed.
-      # Not here yet: test-profiles and test-delete-messages-cloud need the test Postgres, which the
-      # fork workflows do not start.
+      # Postgres is started by the job's service above, so test-delete-messages-cloud runs here too.
       - name: Fixed since the audit, green on Windows (every result shown)
         run: |
           failed=0
@@ -180,6 +179,7 @@ jobs:
             "plain test-settings-page-ui.mjs" \
             "plain test-sidebar-footer.mjs" \
             "plain test-sidebar-rail.mjs" \
+            "plain test-site.mjs" \
             "plain test-voice-local.mjs" \
             "react-server test-crm.mjs" \
             "react-server test-delete-messages.mjs" \
