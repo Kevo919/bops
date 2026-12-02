@@ -13,6 +13,18 @@ jobs:
     if: github.repository != 'OrgoAI/bops'
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: bops_app
+          POSTGRES_PASSWORD: bops-local
+          POSTGRES_DB: orgo_edge
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd pg_isready -U bops_app
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677268 # v4.4.0
         with:
@@ -171,6 +183,7 @@ jobs:
             "plain test-voice-local.mjs" \
             "react-server test-crm.mjs" \
             "react-server test-delete-messages.mjs" \
+            "react-server test-delete-messages-cloud.mjs" \
             "react-server test-procedures.mjs" \
             "react-server test-runner-install.mjs" \
             "react-server test-skills-v2.mjs" \
