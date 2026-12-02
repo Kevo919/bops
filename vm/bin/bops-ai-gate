@@ -184,7 +184,9 @@ def gone(*_):
 
 signal.signal(signal.SIGTERM, gone)
 signal.signal(signal.SIGINT, gone)
-signal.signal(signal.SIGHUP, gone)
+# Windows' Python has no SIGHUP; without this guard the gate dies before it can say its port.
+if hasattr(signal, "SIGHUP"):
+    signal.signal(signal.SIGHUP, gone)
 fd = os.open(port_file + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 os.write(fd, str(port).encode())
 os.close(fd)
