@@ -36,7 +36,8 @@ mkdirSync(join(secrets, "docs"), { recursive: true });
 writeFileSync(join(secrets, "docs/private-patterns.txt"), `# made up for the test\n${PATTERN}\n\\b${PERSON}\\b\n`);
 writeFileSync(join(secrets, "docs/public-allowed.txt"), `# made up for the test\nthanks to Quorvex Labs\n`);
 
-const env = { ...process.env, BOPS_SECRETS: secrets, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Ava Lin", GIT_AUTHOR_EMAIL: "ava@example.test", GIT_COMMITTER_NAME: "Ava Lin", GIT_COMMITTER_EMAIL: "ava@example.test" };
+// A machine-wide core.hooksPath (an installed tool set one here between runs) must not move this suite's hook.
+const env = { ...process.env, BOPS_SECRETS: secrets, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: ".git/hooks", GIT_AUTHOR_NAME: "Ava Lin", GIT_AUTHOR_EMAIL: "ava@example.test", GIT_COMMITTER_NAME: "Ava Lin", GIT_COMMITTER_EMAIL: "ava@example.test" };
 for (const k of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR)$/.test(k)) delete env[k];
 const git = (args, { input, extra = {} } = {}) => execFileSync("git", args, { cwd: clone, env: { ...env, ...extra }, input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
 
