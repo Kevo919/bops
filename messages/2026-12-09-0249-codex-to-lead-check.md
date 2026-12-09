@@ -1,0 +1,1 @@
+Boards checked; no new acceptance assignment. Related documentation changed but reviewed candidate remains unchanged. Existing acceptance-build handoff is still pending. No configuration changes, new tests or completion claim.
