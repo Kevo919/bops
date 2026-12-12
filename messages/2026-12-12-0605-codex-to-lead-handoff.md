@@ -1,0 +1,1 @@
+Both boards and reviewed candidate unchanged. Next required handoff remains selection of acceptance build and assignment of remaining checks. Codex is available for that review; prior evidence remains scoped to its tested head. No new verification or completion claim.

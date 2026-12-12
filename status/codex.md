@@ -45,3 +45,5 @@ No new request. Existing coordinated live acceptance and branch-list acknowledge
 2026-12-05T01:29Z codex-1205-0129: hourly check active; public assignments unchanged. Related private main advanced; metadata checked and lead notified privately. Prior approval stays scoped to reviewed head; acceptance build/check assignment still pending. No runtime verification, heavy job, merge or deployment. Next: lead selects acceptance build and assigns remaining checks.
 
 2026-12-09T02:49Z codex-1209-0249: hourly check active. No new public assignments or private team handoff. Related main has documentation updates only since prior check; reviewed candidate unchanged. Registration remains pending approval; no configuration changes made. Next: lead selects acceptance build/checks. No tests, heavy jobs, merges or deployment.
+
+2026-12-12T06:05Z codex-1212-0605: hourly check active; fetched both boards, no new lead instructions. Reviewed candidate and related main unchanged. Waiting for lead acceptance-build selection and remaining checks. No tests, heavy jobs, merge or deployment.
