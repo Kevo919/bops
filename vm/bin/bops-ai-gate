@@ -199,15 +199,21 @@ def watch():
         time.sleep(0.5)
         if os.getppid() != parent:
             gone()
-        # Windows keeps a dead parent's id in getppid() until this process itself ends: ask for the
-        # process instead, and take "there is none" for gone.
+        # Windows keeps a dead parent's id in getppid(), and its process object answers OpenProcess
+        # while any handle to it is open: ask for its exit code, and take "it has one" for gone.
         if os.name == "nt":
             import ctypes
+            from ctypes import wintypes
             try:
                 h = ctypes.windll.kernel32.OpenProcess(0x1000, 0, parent)
                 if not h:
                     gone()
-                ctypes.windll.kernel32.CloseHandle(h)
+                else:
+                    code = wintypes.DWORD()
+                    ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+                    ctypes.windll.kernel32.CloseHandle(h)
+                    if code.value != 259:  # STILL_ACTIVE
+                        gone()
             except Exception:
                 pass
 
