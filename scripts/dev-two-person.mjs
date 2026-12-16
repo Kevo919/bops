@@ -184,6 +184,13 @@ function print(s) {
 async function stop() {
   const s = readState();
   if (!s) return console.log("Nothing to stop.");
+  // The stack's scratch Windows Credential Manager accounts (each app's vault key): gone with it.
+  if (process.platform === "win32" && s.word)
+    for (const who of ["owner", "sam"])
+      try {
+        const { Entry } = require("@napi-rs/keyring");
+        new Entry("Bops Vault", `bops-two-person-${s.word}-${who}`).deletePassword();
+      } catch {}
   if (alive(s.pid)) {
     process.kill(s.pid, "SIGTERM");
     for (const end = Date.now() + 30_000; alive(s.pid) && Date.now() < end; ) await sleep(200);
@@ -541,19 +548,26 @@ async function serve() {
       mkdirSync(home);
       mkdirSync(keychain);
       writeFileSync(join(keychain, encodeURIComponent("orgo-api-key")), person.key);
+      // Off the Mac the key waits in the app's own vault instead, sealed with a scratch Credential
+      // Manager account of this stack's own (test-cloud's pattern), which stop() removes again.
+      const secretAccount = `bops-two-person-${word}-${who}`;
+      const appEnv = {
+        ...cleanEnv(),
+        HOME: home,
+        // Windows' os.homedir() follows USERPROFILE, not HOME: each app's own data root needs both.
+        ...(process.platform === "win32" ? { USERPROFILE: home } : {}),
+        PATH: process.platform === "win32" ? [bin, process.env.PATH].join(";") : `${bin}:${process.env.PATH}`,
+        BOPS_TEST_KEYCHAIN: keychain,
+        BOPS_TEST_SECRET_KEY_ACCOUNT: secretAccount,
+        BOPS_CLOUD_URL: urls.cloud,
+        BOPS_ORGO_ORIGIN: ORGO,
+        ...(dist ? { BOPS_NEXT_DIST_DIR: dist } : {}),
+      };
+      if (process.platform !== "darwin")
+        spawnSync(process.execPath, ["--conditions=react-server", join(rootPath, "scripts", "fixtures", "seed-vault.mjs"), person.key], { env: appEnv, encoding: "utf8" });
       return run(who, process.execPath, [join(rootPath, "node_modules", "next", "dist", "bin", "next"), "dev", "-p", String(port), "-H", "127.0.0.1"], {
         cwd: rootPath,
-        env: {
-          ...cleanEnv(),
-          HOME: home,
-          // Windows' os.homedir() follows USERPROFILE, not HOME: each app's own data root needs both.
-          ...(process.platform === "win32" ? { USERPROFILE: home } : {}),
-          PATH: process.platform === "win32" ? [bin, process.env.PATH].join(";") : `${bin}:${process.env.PATH}`,
-          BOPS_TEST_KEYCHAIN: keychain,
-          BOPS_CLOUD_URL: urls.cloud,
-          BOPS_ORGO_ORIGIN: ORGO,
-          ...(dist ? { BOPS_NEXT_DIST_DIR: dist } : {}),
-        },
+        env: appEnv,
       });
     };
     say(`owner's Bops on ${ports.owner}, sam's on ${ports.sam}`);
