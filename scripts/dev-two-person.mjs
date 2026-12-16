@@ -359,16 +359,23 @@ async function serve() {
   try {
     /* Postgres: a cluster of its own, trust on loopback only, the databases Bops Cloud and its tests use. */
     const pgDir = join(dir, "pg");
-    say(`Postgres on ${ports.pg}`);
-    const init = spawnSync(pgBin("initdb"), ["-D", pgDir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-instructions"], { encoding: "utf8" });
-    if (init.status !== 0) throw new Error(`initdb: ${init.stderr}`);
+    say(`Postgres on ${ports.pg} (tools: ${pgBin("initdb")})`);
+    // Each call says its own name when it stalls or fails - a quiet eight-minute hang taught us that.
+    // On Windows their output pipes are best not held at all: the server a start detaches inherits them,
+    // and spawn then waits on the pipes (not the tool) for as long as the server runs.
+    const PG_MS = 120_000;
+    const pgRun = (what, bin, args) => {
+      const r = spawnSync(bin, args, process.platform === "win32" ? { timeout: PG_MS, stdio: "ignore" } : { encoding: "utf8", timeout: PG_MS });
+      if (r.error?.code === "ETIMEDOUT") throw new Error(`${what} didn't finish in ${PG_MS / 1000}s: ${existsSync(join(dir, "pg.log")) ? readFileSync(join(dir, "pg.log"), "utf8").slice(-400) : ""}`);
+      if (r.status !== 0) throw new Error(`${what} (${bin}) exit ${r.status}: ${r.error ?? r.stderr ?? (existsSync(join(dir, "pg.log")) ? readFileSync(join(dir, "pg.log"), "utf8").slice(-400) : "")}`);
+      return r;
+    };
+    pgRun("initdb", pgBin("initdb"), ["-D", pgDir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-instructions"]);
     // Windows' Postgres has no Unix sockets: -k names a socket dir only elsewhere.
     const pgOpts = `-p ${ports.pg} -c listen_addresses=127.0.0.1${process.platform === "win32" ? "" : ` -k ${dir}`}`;
-    const pgStart = spawnSync(pgBin("pg_ctl"), ["-D", pgDir, "-l", join(dir, "pg.log"), "-o", pgOpts, "start", "-w"], { encoding: "utf8" });
-    if (pgStart.status !== 0) throw new Error(`pg_ctl start: ${pgStart.stderr || pgStart.stdout}`);
+    pgRun("pg_ctl start", pgBin("pg_ctl"), ["-D", pgDir, "-l", join(dir, "pg.log"), "-o", pgOpts, "start", "-w"]);
     const psql = (db, args) => {
-      const r = spawnSync(pgBin("psql"), ["-h", "127.0.0.1", "-p", String(ports.pg), "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-q", ...args], { encoding: "utf8" });
-      if (r.status !== 0) throw new Error(`psql: ${r.stderr}`);
+      const r = pgRun(`psql ${db}`, pgBin("psql"), ["-h", "127.0.0.1", "-p", String(ports.pg), "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-q", ...args]);
       return r.stdout;
     };
     psql("postgres", ["-c", "CREATE ROLE bops_app LOGIN PASSWORD 'bops-local'"]);
