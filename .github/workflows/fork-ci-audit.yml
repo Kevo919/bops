@@ -205,3 +205,9 @@ jobs:
             fi
           done
           exit $failed
+      # bops-repo-sh's subject (vm/bin/bops-repo) is a Linux admin script - cron, at, systemd timers,
+      # incron, lingering, polkit. The suite stubs every system command so no root is needed, but the
+      # script itself only runs where a real Linux bash and coreutils answer: the Windows PC cannot run
+      # it, so unlike every suite above it is observed here only, not seen green anywhere yet.
+      - name: Linux-only suite (bops-repo-sh)
+        run: node scripts/test-bops-repo-sh.mjs
