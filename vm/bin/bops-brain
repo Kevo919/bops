@@ -76,6 +76,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 GATE_BIN="${BOPS_GATE_BIN:-$HERE/bops-ai-gate}"
 # Tests only: the gate's fake provider (bops-ai-gate reads these).
 GATE_TEST="${BOPS_GATE_TEST:-}"; GATE_UPSTREAM="${BOPS_GATE_UPSTREAM:-}"
+# The PATH this was started with: the key gate's Python is looked up there, for a run's own clean PATH has
+# none on Windows (there is no python3 on its /usr/bin there; there always is on Linux and the Mac).
+BOOT_PATH="${PATH}"
+# Bops' own Python calls go through it; a bot's run still sees only the clean PATH.
+py() { PATH="$BOOT_PATH" python3 "$@"; }
 # No CLI's own folder is on a run's PATH: claude and opencode are found only through a bot's wrappers. Claude
 # Code's own sign in, status and sign out (its account's own, no bot's) keep its folder on theirs, as before.
 RUNS="/usr/local/bin:/usr/bin:/bin"
@@ -128,7 +133,7 @@ exclude = ["CODEX_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"]'
 # there (a script, an SDK, an `env`) uses or prints the user's key.
 claude_settings() {
   if [ -f "$DIR/settings.json" ]; then
-    python3 -I - "$DIR/settings.json" <<'PY' || rm -f "$DIR/settings.json"
+    py -I - "$DIR/settings.json" <<'PY' || rm -f "$DIR/settings.json"
 import json, os, sys
 path = sys.argv[1]
 with open(path) as f:
@@ -285,7 +290,7 @@ opencode_config() {
 # This run's own OpenCode settings (OPENCODE_CONFIG_CONTENT): the thread's (its MCP servers and briefing, from
 # --oc-config), then the run's model, on its provider only. A provider's address never comes from the thread's.
 oc_content() {
-  printf '%s' "$OCCONTENT" | python3 -I -c '
+  printf '%s' "$OCCONTENT" | py -I -c '
 import json, sys
 model, route = sys.argv[1], sys.argv[2]
 try:
@@ -308,7 +313,7 @@ print(json.dumps(c))
 dsh_patch() {
   local f="$G/dsh/run-$$.json"
   find "$G/dsh" -maxdepth 1 -name 'run-*.json' -mmin +720 -delete 2>/dev/null || true
-  printf '%s' "$DSHCONTENT" | python3 -I -c '
+  printf '%s' "$DSHCONTENT" | py -I -c '
 import json, os, re, sys
 model, route, gate, out = sys.argv[1:5]
 API = {"anthropic": "anthropic-messages", "openai": "openai-responses"}
@@ -351,9 +356,9 @@ gate_up() {
   PF="$G/gate-$$.port"
   rm -f "$PF"
   if [ -n "$GATE_TEST" ]; then
-    printf '%s\n%s\n' "$TOKEN" "$KEY" | BOPS_GATE_TEST="$GATE_TEST" BOPS_GATE_UPSTREAM="$GATE_UPSTREAM" python3 -I "$GATE_BIN" --route "$ROUTE" --port-file "$PF" > /dev/null 2>&1 &
+    printf '%s\n%s\n' "$TOKEN" "$KEY" | PATH="$BOOT_PATH" BOPS_GATE_TEST="$GATE_TEST" BOPS_GATE_UPSTREAM="$GATE_UPSTREAM" python3 -I "$GATE_BIN" --route "$ROUTE" --port-file "$PF" > /dev/null 2>&1 &
   else
-    printf '%s\n%s\n' "$TOKEN" "$KEY" | python3 -I "$GATE_BIN" --route "$ROUTE" --port-file "$PF" > /dev/null 2>&1 &
+    printf '%s\n%s\n' "$TOKEN" "$KEY" | PATH="$BOOT_PATH" python3 -I "$GATE_BIN" --route "$ROUTE" --port-file "$PF" > /dev/null 2>&1 &
   fi
   KEY=""
   for _ in $(seq 1 50); do [ -s "$PF" ] && break; sleep 0.1; done
@@ -463,8 +468,9 @@ case "$CMD" in
       [ -z "$ROUTE" ] || [[ "$ROUTE" =~ ^(anthropic|openai|deepinfra|zai|zai-coding|zai-coding-cn|deepseek|openrouter)$ ]] || bad "that route"
       [ -z "$ALSO" ] || [[ "$ALSO" =~ ^[a-z]+:[a-z]+(:[A-Za-z0-9_-]*(:[A-Za-z0-9._:/-]*)?)?(,[a-z]+:[a-z]+(:[A-Za-z0-9_-]*(:[A-Za-z0-9._:/-]*)?)?)*$ ]] || bad "those agents"
       [[ "$LABEL" =~ ^[A-Za-z0-9._-]{1,30}$ ]] || bad "that label"
-      [ -z "$OCC" ] || [[ "$OCC" =~ ^/[A-Za-z0-9._/\ -]+\.json$ ]] || bad "that OpenCode config"
-      [ -z "$DSHP" ] || [[ "$DSHP" =~ ^/[A-Za-z0-9._/\ -]+\.json$ ]] || bad "that DeepSeek Harness patch"
+      # An absolute .json path: /... as everywhere, or on Windows a drive's C:/... (the same file, named as its Python runner says it).
+      [ -z "$OCC" ] || [[ "$OCC" =~ ^(/[A-Za-z0-9._/\ -]+|[A-Za-z]:/[A-Za-z0-9._/\ -]+)\.json$ ]] || bad "that OpenCode config"
+      [ -z "$DSHP" ] || [[ "$DSHP" =~ ^(/[A-Za-z0-9._/\ -]+|[A-Za-z]:/[A-Za-z0-9._/\ -]+)\.json$ ]] || bad "that DeepSeek Harness patch"
       case "$KIND" in
         claude) [ "$ID" != - ] || bad "Claude Code runs on an account" ;;
         codex) [ "$ID" != - ] || bad "Codex runs on an account" ;;
