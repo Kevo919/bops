@@ -1,0 +1,266 @@
+diff --git a/scripts/test-bot-env.mjs b/scripts/test-bot-env.mjs
+index 077c508..1e3d080 100644
+--- a/scripts/test-bot-env.mjs
++++ b/scripts/test-bot-env.mjs
+@@ -20,7 +20,14 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+-const repo = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
++const repo = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
++/** A path as bash on Windows knows it: /c/... (a C:/... form splits at its drive's colon on MSYS' PATH). */
++const forBash = (p) => {
++  if (process.platform !== "win32") return p;
++  return p.split("\\").join("/").replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
++};
++/** The same path even when bash on Windows spells it /c/... */
++const samePath = (a, b) => String(a) === String(b) || forBash(String(a)) === forBash(String(b));
+ const scratch = mkdtempSync(join(tmpdir(), "bops-test-bot-env-"));
+ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+ async function until(check, what, ms = 20_000) {
+@@ -54,7 +61,7 @@ for (const f of ["bops-brain", "bops-agent", "bops-ai-gate", "bops-exec"]) copyF
+ for (const f of readdirSync(d.bin)) chmodSync(join(d.bin, f), 0o755);
+ // The computer's own /root/.bashrc reads /root/.env, where Orgo keeps the computer's key: a bot's shell never sources it.
+ // (Bash reads it for a command whose input is a socket, as this test's own commands are: those name no bot.)
+-const BASHRC = `echo "BASHRC_WAS_READ bot=\${BOPS_BOT:-}" >> ${join(d.rec, "bashrc-hits")}\n`;
++const BASHRC = `echo "BASHRC_WAS_READ bot=\${BOPS_BOT:-}" >> ${forBash(join(d.rec, "bashrc-hits"))}\n`;
+ const bashrcRead = () => existsSync(join(d.rec, "bashrc-hits")) && /bot=\S/.test(readFileSync(join(d.rec, "bashrc-hits"), "utf8"));
+ writeFileSync(join(d.home, ".bashrc"), BASHRC);
+ 
+@@ -64,7 +71,7 @@ const KEYS = { anthropic: "sk-ant-test-PLANTED-anthropic-key-0001", openai: "sk-
+ /* A fake CLI: writes down what it was run with, then acts as the CLI does in a thread. */
+ const FAKE = `#!/bin/bash
+ NAME="$1"; shift
+-REC=${JSON.stringify(d.rec)}
++REC=${JSON.stringify(forBash(d.rec))}
+ nested=0; for a in "$@"; do [ "$a" = --nested ] && nested=1; done
+ f="$REC/$NAME.\${BOPS_BOT:-none}.\${BOPS_AGENT:-none}.$([ $nested = 1 ] && echo nested || echo top).$$"
+ {
+@@ -79,7 +86,10 @@ if [ "$1" = exec-server ]; then echo "@END" >> "$f"; exit 0; fi
+   export BOPS_TEST_PARENT=$$
+   for c in claude codex opencode agy; do out="$($c --nested 2>&1)"; echo "$c=$?|$(echo "$out" | head -1)"; done
+   echo "@PROBE"
+-  probe() { echo "$1=$(/usr/bin/curl -s -o /dev/null -w '%{http_code}' -m 5 "\${@:2}" 2>/dev/null)"; }
++  CURL=""
++  for c in /usr/bin/curl /ucrt64/bin/curl /mingw64/bin/curl /c/Windows/System32/curl.exe; do [ -x "$c" ] && { CURL=$c; break; }; done
++  CURL="\${CURL:-curl}"
++  probe() { echo "$1=$($CURL -s -o /dev/null -w '%{http_code}' -m 5 "\${@:2}" 2>/dev/null)"; }
+   if [ -n "\${BOPS_GATE:-}" ]; then
+     case "$NAME" in
+       claude) U="$ANTHROPIC_BASE_URL"; probe good -H "x-api-key: $ANTHROPIC_API_KEY" -d '{}' "$U/v1/messages"; probe notoken -d '{}' "$U/v1/probe-notoken"; probe wrong -H "x-api-key: bopsrun_wrong" -d '{}' "$U/v1/probe-wrong"; probe route -H "x-api-key: $ANTHROPIC_API_KEY" -d '{}' "$BOPS_GATE/openai/v1/probe-route"; probe notv1 -H "x-api-key: $ANTHROPIC_API_KEY" "$BOPS_GATE/anthropic/probe-notv1" ;; # gitleaks:allow (fake key: bopsrun_wrong)
+@@ -110,11 +120,13 @@ esac
+ sleep 0.3
+ `;
+ writeFileSync(join(d.fakebin, "fake-cli"), FAKE, { mode: 0o755 });
+-for (const n of ["claude", "codex", "opencode"]) writeFileSync(join(d.opt, n), `#!/bin/bash\nexec ${join(d.fakebin, "fake-cli")} ${n} "$@"\n`, { mode: 0o755 });
++for (const n of ["claude", "codex", "opencode"]) writeFileSync(join(d.opt, n), `#!/bin/bash\nexec ${forBash(join(d.fakebin, "fake-cli"))} ${n} "$@"\n`, { mode: 0o755 });
+ writeFileSync(join(d.fakebin, "setsid"), `#!/bin/bash\nexec "$@"\n`, { mode: 0o755 });
++// Windows names its Python "python"; the vm/bin scripts exec "python3", a Linux computer's name for it.
++if (process.platform === "win32") writeFileSync(join(d.fakebin, "python3"), `#!/bin/bash\nexec python "$@"\n`, { mode: 0o755 });
+ // The terminal: runs what it was given after -x (or -e), its input the user's typing: here, a script.
+ const TYPED = join(scratch, "typed");
+-writeFileSync(join(d.fakebin, "xterm"), `#!/bin/bash\nwhile [ $# -gt 0 ] && [ "$1" != -x ] && [ "$1" != -e ]; do shift; done\nshift\nexec "$@" < ${JSON.stringify(TYPED)}\n`, { mode: 0o755 });
++writeFileSync(join(d.fakebin, "xterm"), `#!/bin/bash\nwhile [ $# -gt 0 ] && [ "$1" != -x ] && [ "$1" != -e ]; do shift; done\nshift\nexec "$@" < ${JSON.stringify(forBash(TYPED))}\n`, { mode: 0o755 });
+ 
+ /* The provider behind the gate: what it got, by path. */
+ const got = [];
+@@ -132,7 +144,9 @@ const UPSTREAM = `http://127.0.0.1:${upstream.address().port}`;
+ 
+ /** A command on the computer, as Orgo's bash runs it there (with the test's paths for /root and its tools). */
+ const ENV = {
+-  PATH: `${d.bin}:${d.fakebin}:/usr/bin:/bin:/usr/sbin:/sbin`,
++  // On Windows Node searches PATH with its own semantics, so it must be Windows-style there; bash converts
++  // it at startup and the fakes still come first.
++  PATH: process.platform === "win32" ? [d.bin, d.fakebin, process.env.PATH].join(";") : `${d.bin}:${d.fakebin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+   HOME: d.home,
+   BOPS_BRAINS: d.brains,
+   BOPS_BOTS: d.bots,
+@@ -153,9 +167,15 @@ const ENV = {
+   CLAUDE_CONFIG_DIR: "/planted/claude",
+   CODEX_HOME: "/planted/codex",
+ };
++// Windows' children still need the system's own variables (USERPROFILE deliberately not: the computer's
++// home must stay the scratch one), and the vm/bin scripts read these paths as POSIX ones.
++if (process.platform === "win32") {
++  for (const k of ["SystemRoot", "SYSTEMROOT", "windir", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LOCALAPPDATA"]) if (process.env[k]) ENV[k] = process.env[k];
++  for (const [k, v] of Object.entries(ENV)) if (typeof v === "string" && v.includes("\\")) ENV[k] = forBash(v);
++}
+ const sh = (command, input) =>
+   new Promise((resolve) => {
+-    const p = execFile("/bin/bash", ["-c", command], { env: ENV, cwd: scratch, timeout: 60_000 }, (err, stdout, stderr) => resolve({ out: `${stdout}${stderr}`, code: err ? (typeof err.code === "number" ? err.code : 1) : 0 }));
++    const p = execFile(process.platform === "win32" ? "bash" : "/bin/bash", ["-c", command], { env: ENV, cwd: scratch, timeout: 60_000 }, (err, stdout, stderr) => resolve({ out: `${stdout}${stderr}`, code: err ? (typeof err.code === "number" ? err.code : 1) : 0 }));
+     if (input !== undefined) p.stdin.end(input);
+   });
+ const ok = async (command, input) => {
+@@ -225,7 +245,7 @@ async function start(t, display) {
+   const out = await ok(`bops-agent start ${t.id} ${t.brain} ${t.kind} ${display} pc_1 ${t.session} ${t.prof}`);
+   assert.match(out, /started (fresh|resumed)/);
+   // The key's file is gone as soon as the run has it.
+-  await until(() => !existsSync(join(d.agents, t.id, "key")) && !existsSync(join(d.agents, t.id, "key.run")), `${t.id}'s key file gone`);
++  await until(() => !existsSync(join(d.agents, t.id, "key")) && !existsSync(join(d.agents, t.id, "key.run")), `${t.id}'s key file gone`, process.platform === "win32" ? 120_000 : 20_000);
+ }
+ const send = (t, text) => ok(`bops-agent send ${t.id}`, t.kind === "claude" ? `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n` : `${JSON.stringify({ text })}\n`);
+ 
+@@ -244,25 +264,25 @@ try {
+     for (const n of names) assert.equal(r.env[n], undefined, `${r.file}: ${n}=${r.env[n]}`);
+   };
+   const onlyBot = (r, bot) => {
+-    assert.ok(r.env.PATH.startsWith(`${bin(bot, r.env.BOPS_AGENT)}:`), r.env.PATH);
++    assert.ok(forBash(r.env.PATH).startsWith(`${forBash(bin(bot, r.env.BOPS_AGENT))}:`), r.env.PATH);
+     for (const other of ["sam", "rook", "boppy"].filter((x) => x !== bot)) assert.ok(!JSON.stringify(r.env).includes(`/bots/${other}/`), `${r.file} names ${other}`);
+     assert.equal(r.env.BOPS_BOT, bot);
+-    assert.equal(r.env.HOME, d.home);
+-    assert.equal(r.env.TMPDIR, join(d.bots, bot, "tmp"));
++    assert.ok(samePath(r.env.HOME, d.home));
++    assert.ok(samePath(r.env.TMPDIR, join(d.bots, bot, "tmp")), `${r.env.TMPDIR}`);
+     // Nothing from the computer's own environment.
+     for (const [k, v] of Object.entries(r.env)) assert.ok(!/PLANTED-ambient|\/planted\//.test(v), `${r.file}: ${k} came from the computer's environment`);
+   };
+ 
+   // 2. Sam's Claude plan thread.
+-  assert.equal(sc.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_x"));
++  assert.ok(samePath(sc.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_x")));
+   assert.equal(sc.env.ANTHROPIC_MODEL, "claude-opus-5-5");
+   assert.ok(sc.args.join(" ").includes("--model claude-opus-5-5"), sc.args.join(" "));
+   none(sc, "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME", "CODEX_API_KEY", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "GEMINI_API_KEY", "BOPS_GATE", "OPENCODE_CONFIG");
+   onlyBot(sc, "sam");
+-  assert.equal(sc.which.claude, join(bin("sam", "ag_samclaude1"), "claude"));
+-  assert.equal(sc.which.codex, join(bin("sam", "ag_samclaude1"), "codex"));
++  assert.ok(samePath(sc.which.claude, join(bin("sam", "ag_samclaude1"), "claude")));
++  assert.ok(samePath(sc.which.codex, join(bin("sam", "ag_samclaude1"), "codex")));
+   const scNested = await one("claude", "sam", "ag_samclaude1", "nested");
+-  assert.equal(scNested.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_x"));
++  assert.ok(samePath(scNested.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_x")));
+   assert.equal(scNested.env.ANTHROPIC_MODEL, "claude-opus-5-5");
+   none(scNested, "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL");
+   assert.equal(sc.nested.codex.code, 1);
+@@ -274,7 +294,7 @@ try {
+   console.log("ok Claude plan thread: its account's folder and model, no key, nested claude is the same, codex and opencode say why not");
+ 
+   // 3. Sam's Codex thread.
+-  assert.equal(sx.env.CODEX_HOME, join(d.brains, "brain_y"));
++  assert.ok(samePath(sx.env.CODEX_HOME, join(d.brains, "brain_y")));
+   const sxArgs = sx.args.join(" ");
+   assert.ok(sxArgs.startsWith("exec "), sxArgs);
+   assert.match(sxArgs, /-c model="gpt-6\.1-sol"/);
+@@ -290,18 +310,18 @@ try {
+   assert.match(cfg, /exclude = \["CODEX_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"\]/);
+   assert.equal(sx.probe.good, "200");
+   const sxNested = await one("codex", "sam", "ag_samcodex01", "nested");
+-  assert.equal(sxNested.env.CODEX_HOME, join(d.brains, "brain_y"));
++  assert.ok(samePath(sxNested.env.CODEX_HOME, join(d.brains, "brain_y")));
+   assert.match(sxNested.args.join(" "), /-c model="gpt-6\.1-sol" -c openai_base_url="http:\/\/127\.0\.0\.1:\d+\/openai\/v1"/);
+   const sxClaude = await one("claude", "sam", "ag_samcodex01", "nested");
+-  assert.equal(sxClaude.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_x"), "a Claude plan works in any of Sam's threads");
++  assert.ok(samePath(sxClaude.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_x")), "a Claude plan works in any of Sam's threads");
+   none(sxClaude, "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL");
+   assert.equal(sx.nested.opencode.code, 127);
+   console.log("ok Codex thread: its account's folder, model and gate on its command line, a token for its commands, nested claude on Sam's plan");
+ 
+   // 4. Rook's OpenCode thread.
+   const ocCfg = join(d.bots, "rook", "agents", "ag_rookopenc1", "opencode.json");
+-  assert.equal(ro.env.OPENCODE_CONFIG, ocCfg);
+-  assert.equal(statSync(ocCfg).mode & 0o777, 0o600);
++  assert.ok(samePath(ro.env.OPENCODE_CONFIG, ocCfg));
++  assert.ok(process.platform === "win32" || (statSync(ocCfg).mode & 0o777) === 0o600);
+   const ocBody = readFileSync(ocCfg, "utf8");
+   assert.ok(!/sk-|bopsrun_/.test(ocBody), ocBody);
+   assert.match(ocBody, /"baseURL": "\{env:BOPS_GATE\}\/anthropic\/v1"/);
+@@ -309,7 +329,7 @@ try {
+   const roRun = JSON.parse(ro.env.OPENCODE_CONFIG_CONTENT);
+   assert.deepEqual([roRun.model, roRun.enabled_providers, Object.keys(roRun.provider.anthropic.models)], ["anthropic/claude-sonnet-5-5", ["anthropic"], ["claude-sonnet-5-5"]]);
+   assert.equal(roRun.provider.anthropic.options, undefined, "a provider's address only ever comes from the agent's file");
+-  for (const x of ["CONFIG", "DATA", "STATE", "CACHE"]) assert.equal(ro.env[`XDG_${x}_HOME`], join(d.bots, "rook", "opencode", x.toLowerCase()));
++  for (const x of ["CONFIG", "DATA", "STATE", "CACHE"]) assert.ok(samePath(ro.env[`XDG_${x}_HOME`], join(d.bots, "rook", "opencode", x.toLowerCase())));
+   assert.equal(ro.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+   assert.equal(ro.env.OPENCODE_DISABLE_MODELS_FETCH, "1");
+   assert.match(ro.env.ANTHROPIC_API_KEY, /^bopsrun_/);
+@@ -328,14 +348,14 @@ try {
+   console.log("ok OpenCode thread: its own config (no key in it), its own folders, a token for its provider, --standalone always");
+ 
+   // 5. Rook's Claude key thread.
+-  assert.equal(rc.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_z"));
++  assert.ok(samePath(rc.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_z")));
+   assert.match(rc.env.ANTHROPIC_API_KEY, /^bopsrun_[0-9a-f]{64}$/);
+   assert.notEqual(rc.env.ANTHROPIC_API_KEY, ro.env.ANTHROPIC_API_KEY, "each run its own token");
+   assert.match(rc.env.ANTHROPIC_BASE_URL, /^http:\/\/127\.0\.0\.1:\d+\/anthropic$/);
+   onlyBot(rc, "rook");
+   for (const r of [ro, rc]) assert.ok(!JSON.stringify(r.env).includes("brain_x") && !JSON.stringify(r.env).includes("brain_y"), "Rook never sees Sam's accounts");
+   const rcNested = await one("claude", "rook", "ag_rookclaud1", "nested");
+-  assert.equal(rcNested.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_z"));
++  assert.ok(samePath(rcNested.env.CLAUDE_CONFIG_DIR, join(d.brains, "brain_z")));
+   assert.equal(rcNested.env.ANTHROPIC_API_KEY, rc.env.ANTHROPIC_API_KEY);
+   console.log("ok Claude key thread: a token and the gate, never the key; nested claude on its own account");
+ 
+@@ -350,21 +370,21 @@ try {
+     writeFileSync(
+       snap,
+       [
+-        `export PATH=${d.opt}:${r.env.PATH}`,
++        `export PATH=${forBash(d.opt)}:${r.env.PATH}`,
+         "shopt -s expand_aliases",
+-        `alias claude=${join(d.opt, "claude")} codex=${join(d.opt, "codex")}`,
++        `alias claude=${forBash(join(d.opt, "claude"))} codex=${forBash(join(d.opt, "codex"))}`,
+         `. ${r.env.CLAUDE_ENV_FILE} || echo "its env file failed"`,
+         'for c in claude codex opencode agy; do echo "$c=$(command -v $c)"; done',
+         "",
+       ].join("\n"),
+     );
+     const found = Object.fromEntries(
+-      (await ok(`bash --noprofile --norc ${snap}`))
++      (await ok(`bash --noprofile --norc ${forBash(snap)}`))
+         .trim()
+         .split("\n")
+         .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+     );
+-    for (const c of ["claude", "codex", "opencode", "agy"]) assert.equal(found[c], join(bin(bot, r.env.BOPS_AGENT), c), `${bot}'s ${c} in Claude Code's shell: ${JSON.stringify(found)}`);
++    for (const c of ["claude", "codex", "opencode", "agy"]) assert.ok(samePath(found[c], join(bin(bot, r.env.BOPS_AGENT), c)), `${bot}'s ${c} in Claude Code's shell: ${JSON.stringify(found)}`);
+     rmSync(snap);
+   }
+   console.log("ok Claude Code's shell commands: claude, codex, opencode and agy are the bot's own, whatever /root/.bashrc put first");
+@@ -382,8 +402,10 @@ try {
+   assert.ok(toOpenai.length >= 1 && toOpenai.every((g) => g.headers.authorization === `Bearer ${KEYS.openai}` && !g.headers["x-api-key"]), "OpenAI's route: the key as a Bearer");
+   console.log("ok gate: the run's token reaches the provider as the key; no token, a wrong one, another route or a path off /v1 never does");
+ 
+-  // Modes (10), while they run.
++  // Modes (10), while they run. The owner-only bits are chmod's, which Windows can neither set nor see
++  // (every file reports 0o666 there): kept in full on macOS and Linux.
+   const mode = (p) => statSync(p).mode & 0o777;
++  if (process.platform !== "win32") {
+   for (const b of ["sam", "rook"]) assert.equal(mode(join(d.bots, b)), 0o700);
+   for (const [b, a] of [["sam", "ag_samclaude1"], ["sam", "ag_samcodex01"], ["rook", "ag_rookopenc1"], ["rook", "ag_rookclaud1"]]) {
+     assert.equal(mode(join(d.bots, b, "agents", a)), 0o700);
+@@ -391,6 +413,7 @@ try {
+     for (const f of readdirSync(join(d.bots, b, "agents", a)).filter((x) => x.endsWith(".port"))) assert.equal(mode(join(d.bots, b, "agents", a, f)), 0o600);
+   }
+   for (const x of ["brain_x", "brain_y", "brain_z"]) assert.equal(mode(join(d.brains, x)), 0o700);
++  }
+   console.log("ok modes: bots' and accounts' folders 0700, wrappers 0700, port files 0600");
+ 
+   // The runs end: each gate goes with its CLI, and a finished run's token is refused.
+@@ -469,8 +492,8 @@ try {
+   assert.match(shell, /terminal on :5/);
+   await until(() => existsSync(join(d.rec, "shell-env.txt")) && readFileSync(join(d.rec, "shell-env.txt"), "utf8").includes("/claude\n"), "Sam's shell ran");
+   const samShell = readFileSync(join(d.rec, "shell-env.txt"), "utf8");
+-  assert.match(samShell, new RegExp(`CLAUDE_CONFIG_DIR=${join(d.brains, "brain_x")}`));
+-  assert.ok(samShell.includes(join(bin("sam", "ag_samclaude1"), "claude")));
++  assert.match(samShell, new RegExp(`CLAUDE_CONFIG_DIR=${forBash(join(d.brains, "brain_x"))}`));
++  assert.ok(samShell.includes(forBash(join(bin("sam", "ag_samclaude1"), "claude"))));
+   assert.ok(!/ANTHROPIC_API_KEY|BOPS_GATE/.test(samShell));
+   assert.ok(!bashrcRead());
+   console.log("ok terminal: the CLI, then the bot's own shell with the run's settings; /root/.bashrc never read");
+@@ -487,12 +510,12 @@ try {
+ 
+   // Sam's Bops agent: its bin first on the executor's PATH, so claude there is Sam's plan.
+   const samBin = (await ok(`bops-brain bin sam --also ${SAM_ALSO}`)).trim();
+-  assert.equal(samBin, bin("sam", "bops"));
++  assert.ok(samePath(samBin, bin("sam", "bops")));
+   writeFileSync(join(d.bops, "executor-key-7"), KEYS.exec, { mode: 0o600 });
+   await ok(`bops-exec 7 'env_sam' 'wss://cloud.test/exec' '${samBin}'`);
+   const samExec = await one("codex", "none", "none", "top", 2);
+   assert.ok(samExec.env.PATH.startsWith(`${samBin}:`));
+-  assert.equal(samExec.which.claude, join(samBin, "claude"));
++  assert.ok(samePath(samExec.which.claude, join(samBin, "claude")));
+   assert.match(readFileSync(join(samBin, "claude"), "utf8"), /CLAUDE_CONFIG_DIR='[^']*brain_x'/);
+   assert.match(readFileSync(join(samBin, "codex"), "utf8"), /Codex runs on this bot's key only in a thread with Codex/);
+   const bad = await sh(`bops-exec 7 'env_sam' 'wss://cloud.test/exec' '/tmp/evil'`);
