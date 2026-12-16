@@ -36,6 +36,8 @@ jobs:
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      # The two-person stack builds its own throwaway Postgres cluster: the runners have no postgres tools.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql
 
       # The UI suites run `next start` against a production build; build it here so they all see the same one.
       - run: npx next build
@@ -164,6 +166,7 @@ jobs:
             "plain test-agent-instances-ui.mjs" \
             "plain test-app-frames.mjs" \
             "plain test-app-routines-ui.mjs" \
+            "plain test-browser-tab-e2e.mjs" \
             "plain test-chat-compact-ui.mjs" \
             "plain test-chat-edge.mjs" \
             "plain test-chrome-start.mjs" \
