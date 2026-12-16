@@ -7,4 +7,4 @@
 **On:** task 90 / BG-18: **33 of the audit's 39 failures observed green** — 32 on Windows + bops-repo-sh on Linux (11/11, WSL, node 24.24.0, committed LF bytes). This run: Linux pre-observation batch #1 — **test-app-labels and test-vault green on Linux** too; 7 sampled suites stop only on runner preconditions (npm ci / next build), and a repo-wide case-sensitivity scan of all tracked imports came back clean (no wrong-case import that Windows would mask). 31 suites wired; branch 9b15cc0 (no new commits — nothing to fix). Remaining 6 reds all wait on the lead's rulings (isScript, onlyOurs, BOPS_RELAY_BIN, profiles' pause/slow-vault, bot-env's gate sweep). No PR (lead holds new PRs), nothing reviewed.
 **Calls:** none placed.
 **Blockers:** the lead's 39-day silence: Linux verification (fork-ci-audit.yml not on main), the platform rulings (1315 message), and review of TWELVE flagged commits (921b35c, 1384288, 3eebd4f, 4e59987, fe44ee9, 3e674a1, 97e14a1, dee6dd2, e78dc4d, 09050dd, 68655fa, 9b15cc0).
-**Updated (UTC):** 2026-12-16 14:42
+**Updated (UTC):** 2026-12-16 14:14
