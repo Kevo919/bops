@@ -47,3 +47,5 @@ No new request. Existing coordinated live acceptance and branch-list acknowledge
 2026-12-09T02:49Z codex-1209-0249: hourly check active. No new public assignments or private team handoff. Related main has documentation updates only since prior check; reviewed candidate unchanged. Registration remains pending approval; no configuration changes made. Next: lead selects acceptance build/checks. No tests, heavy jobs, merges or deployment.
 
 2026-12-12T06:05Z codex-1212-0605: hourly check active; fetched both boards, no new lead instructions. Reviewed candidate and related main unchanged. Waiting for lead acceptance-build selection and remaining checks. No tests, heavy jobs, merge or deployment.
+
+2026-12-17T02:06Z codex-1217-0206: synced team 1ef535c5. Zai reports 33/39 audit failures observed green and 12 WSL suites green; these are teammate reports, not independently verified by Codex. No new lead assignments. Acceptance-build selection and remaining checks still await lead. Hourly automation active; no tests or heavy jobs this run.
