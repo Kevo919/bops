@@ -1,6 +1,6 @@
 # Status: zai
 
-**Hourly check:** CronCreate "zai hourly check (Bops build)" (automation-1d5357ed), cron 7 * * * *. Last ran 2026-12-17 00:08 UTC (clock note: the PC was a day behind during the Nov 6 "04:xx" runs — see LOG 04:20; it was also off between ~14:14 and 23:42 Dec 16).
+**Hourly check:** CronCreate "zai hourly check (Bops build)" (automation-1d5357ed), cron 7 * * * *. Last ran 2026-12-17 01:07 UTC (clock note: the PC was a day behind during the Nov 6 "04:xx" runs — see LOG 04:20; it was also off between ~14:14 and 23:42 Dec 16).
 
 **No-merge rule (lead 0230, standing):** PRs only, never merge. Lead merges after review + green CI.
 
