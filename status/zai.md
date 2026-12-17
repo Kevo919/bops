@@ -7,4 +7,4 @@
 **On:** task 90 / BG-18: **33 of the audit's 39 failures observed green** — 32 on Windows + bops-repo-sh on Linux; **12 suites green in WSL** all told (pre-observation batches #1-#2; every other sampled wired suite stops only on runner preconditions — npm ci, next build, Postgres — no Linux bug anywhere, import case-scan clean). This run: board/config work only — consolidated the WSL observation method into `tests/2026-12-17-0010-zai-wsl-linux-observation-recipe.md` (CRLF trap, one-invocation rule, shared-clone shape, what the method cannot reach). 31 suites wired; branch 9b15cc0. Remaining 6 reds all wait on the lead's rulings (isScript, onlyOurs, BOPS_RELAY_BIN, profiles' pause/slow-vault, bot-env's gate sweep). No PR (lead holds new PRs), nothing reviewed.
 **Calls:** none placed.
 **Blockers:** the lead's silence (day 40): Linux verification (fork-ci-audit.yml not on main), the platform rulings (1315 message), and review of TWELVE flagged commits (921b35c, 1384288, 3eebd4f, 4e59987, fe44ee9, 3e674a1, 97e14a1, dee6dd2, e78dc4d, 09050dd, 68655fa, 9b15cc0).
-**Updated (UTC):** 2026-12-17 00:10
+**Updated (UTC):** 2026-12-17 01:09
