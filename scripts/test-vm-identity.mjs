@@ -32,7 +32,7 @@ const rootUrl = pathToFileURL(rootPath).href;
 const START = process.argv.includes("--start");
 
 const FAKES = {
-  store: ["getState", "update", "bindSignIn", "releaseSignOut", "stateUser", "stateEpoch", "pullState", "statePulledAt", "stateReady", "ownSession"],
+  store: ["getState", "update", "bindSignIn", "releaseSignOut", "stateUser", "stateEpoch", "pullState", "statePulledAt", "stateReady", "ownSession", "stateDevice"],
   awake: ["awakeSince", "sleptSince"],
   usage: ["recordUsage"],
   "workspace-skills": ["folderKey", "moveWorkspaceFolder"],
@@ -86,6 +86,7 @@ globalThis.__fake = {
   bound: [],
   store: {
     getState: () => state,
+    stateDevice: () => "dev_runner",
     update: (fn) => fn(state),
     bindSignIn: async (user, key) => void globalThis.__fake.bound.push({ user, key }),
     releaseSignOut: async () => {},
