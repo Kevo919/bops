@@ -45,7 +45,8 @@ const ready = () =>
   });
 for (let i = 0; ; i++) {
   if (await ready()) break;
-  if (i > 50) throw new Error("http.server didn't start");
+  // (Half a minute: Python's first start on a cold computer can take a while.)
+  if (i > 300) throw new Error("http.server didn't start");
   await new Promise((r) => setTimeout(r, 100));
 }
 
