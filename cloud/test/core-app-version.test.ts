@@ -110,7 +110,7 @@ test("quick changes of version are kept in the order they came: the newest call'
   // keep the older one: the 'old app kept' wait below timed out about once in 30 runs.)
   for (let round = 0; round < 50; round++) {
     forgetNotedVersions();
-    for (const v of ["0.0.18", "0.0.100", "0.1.0", "1.0.0", "0.0.17"]) noteAppVersion(bea, v);
+    for (const v of ["0.0.18", "0.0.100", "0.1.0", "1.0.0", "0.0.17"]) noteAppVersion(bea, v, 1);
     await versionWritesDone();
     assert.equal((await seen(bea))?.app_version, "0.0.17", `round ${round}`);
   }
