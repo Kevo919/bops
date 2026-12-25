@@ -2257,7 +2257,7 @@ await test("Settings, Domains: a row a domain in one card, as Settings' other se
       assert.match(r.innerHTML, /size-\[7px\][^]*font-mono text-\[13px\][^]*text-\[12\.5px\]/, "a 7px dot, its name at 13px, its line at 12.5px");
     }
     assert.match(button(t.box, "Get a domain").getAttribute("class"), /bg-\[color:var\(--hb-f2f2f0\)\]/, "Get a domain, the light button");
-    assert.ok(!/bg-ink/.test(button(t.box, "Get a domain").getAttribute("class")));
+    assert.ok(!/--hb-0a0a0a/.test(button(t.box, "Get a domain").getAttribute("class")));
     assert.match(t.row("acme.example").innerHTML, /bg-\[color:var\(--hb-2bb673\)\]/, "green");
     assert.match(t.row("acmebakes.example").innerHTML, /animate-pulse/, "pulsing while it registers");
     assert.ok(t.row("acmebakes.example").disabled, "and doesn't open");
@@ -3367,7 +3367,7 @@ await test("S4 a legacy publish names its real address or explicitly says no dom
   }
 });
 await test("S5 the owner's rows keep member activity visible, including failures", () => {
-  for(const ok of [true,false]) { const act={key:'k',userId:'u',name:'Kimmy',act:'deploy',ok,said:'Build refused',at:Date.now()}; const html=list({enabled:true,apps:[shopApp()]},{actOf:()=>act}); const d=parseHTML(`<html><body>${html}</body></html>`).document; const note=d.querySelector('[data-member-act]'); assert.ok(note && note.textContent.includes('Kimmy')); if(!ok) assert.ok(note.className.includes('text-[#B42318]') && note.textContent.includes('Build refused')); }
+  for(const ok of [true,false]) { const act={key:'k',userId:'u',name:'Kimmy',act:'deploy',ok,said:'Build refused',at:Date.now()}; const html=list({enabled:true,apps:[shopApp()]},{actOf:()=>act}); const d=parseHTML(`<html><body>${html}</body></html>`).document; const note=d.querySelector('[data-member-act]'); assert.ok(note && note.textContent.includes('Kimmy')); if(!ok) assert.ok(note.className.includes('text-[color:var(--ht-b42318)]') && note.textContent.includes('Build refused')); }
 });
 await test("S6 a member can see when the owner's snapshot was read", async () => {
   const {SharedAppsPage}=await import(pathToFileURL(`${root}/components/app/shared-apps.tsx`).href); const html=renderToStaticMarkup(h(SharedAppsPage,{state:sharedReviewState()})); assert.match(text(html),/As of/);
@@ -3478,7 +3478,7 @@ await test("Your Apps says how many more apps each computer has room for, one qu
   assert.deepEqual(roomLines(list({ enabled: false, why: "Sign in with Orgo to put apps on the web.", apps: APPS, room: [ROOMY()] })), []);
   // Quiet: the page's quiet words, under the list, never a row of it.
   const html = list({ enabled: true, apps: APPS, room: [ROOMY()] });
-  assert.match(html, /<span data-room-line[^>]*class="text-\[12\.5px\] leading-\[18px\] text-\[#9A9A98\]"/);
+  assert.match(html, /<span data-room-line[^>]*class="text-\[12\.5px\] leading-\[18px\] text-\[color:var\(--ht-9a9a98\)\]"/);
   assert.ok(html.indexOf("data-apps-room") > html.indexOf(`data-hosted-app="${APPS.at(-1).name}"`), "after the apps");
 });
 

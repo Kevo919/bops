@@ -168,7 +168,7 @@ await test("the buttons are as before: Deny, Always allow, Allow once the primar
   const html = chat([ask({ reason: REASON })]);
   const row = html.match(/<div[^>]*data-ask-buttons[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? "";
   assert.deepEqual([...row.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]), ["Deny", "Always allow", "Allow once", "Tell the bot what to do instead"]);
-  assert.match(row, /<button[^>]*class="[^"]*bg-ink text-white[^"]*"[^>]*>Allow once</);
+  assert.match(row, /<button[^>]*class="[^"]*bg-\[color:var\(--hb-0a0a0a\)\] text-\[color:var\(--bops-on-fill\)\][^"]*"[^>]*>Allow once</);
 });
 
 await test("the sidebar's card has the same headline, and the old one without a reason, over the same facts line", () => {
@@ -188,7 +188,7 @@ await test("a change to files in one go: the facts line counts the files and nam
   assert.match(text(html), /Boppy wants to: Make the buttons the logo's orange/);
   const facts = html.match(/<span[^>]*data-ask-facts[^>]*>[\s\S]*?<\/span>/)[0];
   assert.equal(text(facts), "GitHub · changes 2 files and deletes 1 in acme/site, on site/orange-buttons", "the repository too: Bops', never the reason's");
-  assert.match(facts, /text-\[#B42318\]/, "a delete in the colour for it");
+  assert.match(facts, /text-\[color:var\(--ht-b42318\)\]/, "a delete in the colour for it");
   assert.equal(text(marked(html, "data-change-size") ?? ""), "3 files · 3 lines changed", "its size, closed, from Bops' own words");
   const rows = [...html.matchAll(/<div[^>]*data-change-file[^>]*><div[^>]*>([\s\S]*?)<\/div>/g)].map((m) => text(m[1]));
   assert.deepEqual(rows, ["src/look.ts changed · 59 B", "src/notes.md added · 17 B", "old.css deleted"]);
@@ -206,8 +206,8 @@ await test("a change to files in one go: the facts line counts the files and nam
   assert.match(text(region), /New branch site\/orange-buttons, from main\./, "a new branch's base");
   assert.ok(!text(region).includes("acme/site, branch site/orange-buttons"), "the repository and branch once, in the facts line");
   assert.match(text(region), /src\/look\.ts changed · 59 B at line 2 - accent: "#FFD400", \+ accent: "#F15B3B", src\/notes\.md added · 17 B \+ Buttons: orange\. old\.css deleted/);
-  assert.match(region, /bg-\[#FEF3F2\][^>]*>[\s\S]*?accent: &quot;#FFD400&quot;/, "a line taken out, in the app's diff tint (skill-proposals.tsx)");
-  assert.match(region, /bg-\[#ECFDF3\][^>]*>[\s\S]*?accent: &quot;#F15B3B&quot;/, "a line put in, likewise");
+  assert.match(region, /bg-\[color:var\(--hb-fef3f2\)\][^>]*>[\s\S]*?accent: &quot;#FFD400&quot;/, "a line taken out, in the app's diff tint (skill-proposals.tsx)");
+  assert.match(region, /bg-\[color:var\(--hb-ecfdf3\)\][^>]*>[\s\S]*?accent: &quot;#F15B3B&quot;/, "a line put in, likewise");
 });
 
 await test("an older Bops's words: its lines as they came, the size in files alone when they can't be counted, and words in another shape shown whole", () => {
