@@ -63,3 +63,24 @@ jobs:
       # Every suite Fork CI doesn't name, new ones too: each runs to its end and its result is printed.
       - name: Every other suite, part ${{ matrix.part }} of 4
         run: node scripts/run-other-suites.mjs --shard=${{ matrix.part }}/4
+        env:
+          SKIP_ELECTRON: "1"
+
+  # The one suite that needs Electron itself: an app a bot made can't get anything out of its frame.
+  app-frames:
+    if: github.repository != 'OrgoAI/bops'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+      # Chromium's own sandbox needs user namespaces, which this runner's Ubuntu holds back.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: DEBUG=1 xvfb-run -a node scripts/test-app-frames.mjs

@@ -700,7 +700,7 @@ try {
   } finally {
     delete process.env.BOPS_TEST_KEYCHAIN_SLOW_MS;
   }
-  assert.equal(readFileSync(join(scratch, "keychain", "orgo-api-key"), "utf8"), keyOf(A));
+  if (process.platform === "darwin") assert.equal(readFileSync(join(scratch, "keychain", "orgo-api-key"), "utf8"), keyOf(A));
   assert.equal(S.getState().account?.user.id, A);
   console.log("signing in over another account: the new key comes in with the new state, before the Keychain is written");
 

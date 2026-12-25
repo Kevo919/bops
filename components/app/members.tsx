@@ -500,7 +500,7 @@ export function BotAccess({ bots, value, onChange, disabled, invite, keys }: { b
         <ul data-access-levels className="flex flex-col gap-0.5 px-1 text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">
           {ACCESS_LEVELS.map((level) => (
             <li key={level}>
-              <span className="font-medium text-[color:var(--ht-3a3a38)]">{ACCESS_LABELS[level]}:</span> {ACCESS_TIPS[level].charAt(0).toLowerCase() + ACCESS_TIPS[level].slice(1)}
+              <span className="font-medium text-[color:var(--ht-3a3a38)]">{ACCESS_LABELS[level]}:</span> {sheetWords(ACCESS_TIPS[level].charAt(0).toLowerCase() + ACCESS_TIPS[level].slice(1))}
             </li>
           ))}
         </ul>
