@@ -1,11 +1,2 @@
-test-pc-task-runner
-test-app-restore
-test-push-guard
-test-computer-task
 test-hosted-apps
-test-cloud
-test-cloud-change-apply
-test-schedules
-test-profiles
-test-api-calls-ui
-test-app-frames
+test-pc-task-runner
