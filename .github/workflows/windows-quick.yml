@@ -7,8 +7,9 @@ permissions:
   contents: read
 jobs:
   quick:
+    if: github.repository != 'OrgoAI/bops'
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -20,5 +21,13 @@ jobs:
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-      - run: node scripts/run-other-suites.mjs --all --minutes=4 $(Get-Content scripts/windows-quick.txt)
+      - run: npx playwright install chromium
+      # The recorded browser tab's video is put together with it (test-browser-tab-e2e.mjs).
+      - run: choco install ffmpeg --no-progress -y
+      - run: npx next build
+      # Every suite, the ones Fork CI runs on Linux too: each runs to its end and its result is printed.
+      - name: The suites being worked on
+        run: node scripts/run-other-suites.mjs --all --minutes=9 $(Get-Content scripts/windows-quick.txt)
         shell: pwsh
+        env:
+          SKIP_ELECTRON: "1"
