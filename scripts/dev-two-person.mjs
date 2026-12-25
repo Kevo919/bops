@@ -61,8 +61,15 @@ const HERE = join(rootPath, ".scratch", "two-person");
 const STATE = join(HERE, "stack.json");
 const LOG = join(HERE, "stack.log");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** The stand-in computer's Chrome: Google Chrome, as on the bots' computers (google-chrome-stable) and as the repo's browser tests launch it (channel "chrome"), with a profile of its own. */
-const CHROME = process.env.TWO_PERSON_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+/** The stand-in computer's Chrome: Google Chrome, as on the bots' computers (google-chrome-stable) and as the repo's browser tests launch it (channel "chrome"); a machine without it gets Playwright's own Chromium. */
+const CHROME =
+  process.env.TWO_PERSON_CHROME ||
+  (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : null) ||
+  (process.platform === "win32"
+    ? ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe"].find((p) => existsSync(p))
+    : null) ||
+  (process.platform === "linux" ? "google-chrome-stable" : null) ||
+  require("playwright-core").chromium.executablePath();
 
 /** The ports it asks for first (each taken only when free): apps 3401 and 3402, site 3410, control 3411, cloud 8890, Postgres 55432, Chrome 9300 (9200 + display 100, as bops-chrome). */
 const WANT = { owner: 3401, sam: 3402, site: 3410, control: 3411, cloud: 8890, pg: 55432, chrome: 9200 + COMPUTER.display };
@@ -83,8 +90,17 @@ const alive = (pid) => {
   }
 };
 
-/** Which of `ports` something on this Mac listens on (lsof), as "port: command". */
+/** Which of `ports` something on this machine listens on, as "port: command" (lsof) or "port: pid" (Windows' netstat). */
 function listeners(ports) {
+  if (process.platform === "win32") {
+    const r = spawnSync("netstat", ["-ano"], { encoding: "utf8" });
+    const out = [];
+    for (const line of (r.stdout ?? "").split("\n")) {
+      const m = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/.exec(line);
+      if (m && ports.includes(Number(m[1]))) out.push(`${m[1]}: pid ${m[2]}`);
+    }
+    return [...new Set(out)];
+  }
   const r = spawnSync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], { encoding: "utf8" });
   const out = [];
   for (const line of (r.stdout ?? "").split("\n").slice(1)) {
@@ -173,6 +189,13 @@ function print(s) {
 async function stop() {
   const s = readState();
   if (!s) return console.log("Nothing to stop.");
+  // The stack's scratch Windows Credential Manager accounts (each app's vault key): gone with it.
+  if (process.platform === "win32" && s.word)
+    for (const who of ["owner", "sam"])
+      try {
+        const { Entry } = require("@napi-rs/keyring");
+        new Entry("Bops Vault", `bops-two-person-${s.word}-${who}`).deletePassword();
+      } catch {}
   if (alive(s.pid)) {
     process.kill(s.pid, "SIGTERM");
     for (const end = Date.now() + 30_000; alive(s.pid) && Date.now() < end; ) await sleep(200);
@@ -200,13 +223,22 @@ function status() {
 
 /* ---------------- serve: the stack itself ---------------- */
 
-/** Postgres's tools: on PATH, else Homebrew's newest. */
+/** Postgres's tools: on PATH, else Homebrew's newest, else the system's (Debian's /usr/lib/postgresql, Windows' Program Files). */
 function pgBin(name) {
   const onPath = spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
   if (onPath) return onPath;
   for (const base of ["/opt/homebrew/opt", "/usr/local/opt"]) {
     const found = existsSync(base) ? readdirSync(base).filter((d) => /^postgresql(@\d+)?$/.test(d)).sort().reverse() : [];
     for (const d of found) if (existsSync(join(base, d, "bin", name))) return join(base, d, "bin", name);
+  }
+  if (process.platform === "linux") {
+    const base = "/usr/lib/postgresql";
+    for (const d of existsSync(base) ? readdirSync(base).sort().reverse() : []) if (existsSync(join(base, d, "bin", name))) return join(base, d, "bin", name);
+  }
+  if (process.platform === "win32") {
+    const base = "C:/Program Files/PostgreSQL";
+    const exe = `${name}.exe`;
+    for (const d of existsSync(base) ? readdirSync(base).sort().reverse() : []) if (existsSync(join(base, d, "bin", exe))) return join(base, d, "bin", exe);
   }
   throw new Error(`${name} isn't installed (brew install postgresql@16)`);
 }
@@ -413,14 +445,23 @@ async function serve() {
   try {
     /* Postgres: a cluster of its own, trust on loopback only, the databases Bops Cloud and its tests use. */
     const pgDir = join(dir, "pg");
-    say(`Postgres on ${ports.pg}`);
-    const init = spawnSync(pgBin("initdb"), ["-D", pgDir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-instructions"], { encoding: "utf8" });
-    if (init.status !== 0) throw new Error(`initdb: ${init.stderr}`);
-    const pgStart = spawnSync(pgBin("pg_ctl"), ["-D", pgDir, "-l", join(dir, "pg.log"), "-o", `-p ${ports.pg} -k ${dir} -c listen_addresses=127.0.0.1`, "start", "-w"], { encoding: "utf8" });
-    if (pgStart.status !== 0) throw new Error(`pg_ctl start: ${pgStart.stderr || pgStart.stdout}`);
+    say(`Postgres on ${ports.pg} (tools: ${pgBin("initdb")})`);
+    // Each call says its own name when it stalls or fails - a quiet eight-minute hang taught us that.
+    // On Windows their output pipes are best not held at all: the server a start detaches inherits them,
+    // and spawn then waits on the pipes (not the tool) for as long as the server runs.
+    const PG_MS = 120_000;
+    const pgRun = (what, bin, args) => {
+      const r = spawnSync(bin, args, process.platform === "win32" ? { timeout: PG_MS, stdio: "ignore" } : { encoding: "utf8", timeout: PG_MS });
+      if (r.error?.code === "ETIMEDOUT") throw new Error(`${what} didn't finish in ${PG_MS / 1000}s: ${existsSync(join(dir, "pg.log")) ? readFileSync(join(dir, "pg.log"), "utf8").slice(-400) : ""}`);
+      if (r.status !== 0) throw new Error(`${what} (${bin}) exit ${r.status}: ${r.error ?? r.stderr ?? (existsSync(join(dir, "pg.log")) ? readFileSync(join(dir, "pg.log"), "utf8").slice(-400) : "")}`);
+      return r;
+    };
+    pgRun("initdb", pgBin("initdb"), ["-D", pgDir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-instructions"]);
+    // Windows' Postgres has no Unix sockets: -k names a socket dir only elsewhere.
+    const pgOpts = `-p ${ports.pg} -c listen_addresses=127.0.0.1${process.platform === "win32" ? "" : ` -k ${dir}`}`;
+    pgRun("pg_ctl start", pgBin("pg_ctl"), ["-D", pgDir, "-l", join(dir, "pg.log"), "-o", pgOpts, "start", "-w"]);
     const psql = (db, args) => {
-      const r = spawnSync(pgBin("psql"), ["-h", "127.0.0.1", "-p", String(ports.pg), "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-q", ...args], { encoding: "utf8" });
-      if (r.status !== 0) throw new Error(`psql: ${r.stderr}`);
+      const r = pgRun(`psql ${db}`, pgBin("psql"), ["-h", "127.0.0.1", "-p", String(ports.pg), "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-q", ...args]);
       return r.stdout;
     };
     psql("postgres", ["-c", "CREATE ROLE bops_app LOGIN PASSWORD 'bops-local'"]);
@@ -615,17 +656,26 @@ async function serve() {
       mkdirSync(home, { recursive: true });
       mkdirSync(keychain, { recursive: true });
       writeFileSync(join(keychain, encodeURIComponent("orgo-api-key")), person.key);
+      // Off the Mac the key waits in the app's own vault instead, sealed with a scratch Credential
+      // Manager account of this stack's own (test-cloud's pattern), which stop() removes again.
+      const secretAccount = `bops-two-person-${word}-${who}`;
+      const appEnv = {
+        ...cleanEnv(),
+        HOME: home,
+        // Windows' os.homedir() follows USERPROFILE, not HOME: each app's own data root needs both.
+        ...(process.platform === "win32" ? { USERPROFILE: home } : {}),
+        PATH: process.platform === "win32" ? [bin, process.env.PATH].join(";") : `${bin}:${process.env.PATH}`,
+        BOPS_TEST_KEYCHAIN: keychain,
+        BOPS_TEST_SECRET_KEY_ACCOUNT: secretAccount,
+        BOPS_CLOUD_URL: urls.browserProxy ?? urls.cloud,
+        BOPS_ORGO_ORIGIN: ORGO,
+        ...(dist ? { BOPS_NEXT_DIST_DIR: dist } : {}),
+      };
+      if (process.platform !== "darwin")
+        spawnSync(process.execPath, ["--conditions=react-server", join(rootPath, "scripts", "fixtures", "seed-vault.mjs"), person.key], { env: appEnv, encoding: "utf8" });
       return run(who, process.execPath, [join(rootPath, "node_modules", "next", "dist", "bin", "next"), "dev", "-p", String(port), "-H", "127.0.0.1"], {
         cwd: rootPath,
-        env: {
-          ...cleanEnv(),
-          HOME: home,
-          PATH: `${bin}:${process.env.PATH}`,
-          BOPS_TEST_KEYCHAIN: keychain,
-          BOPS_CLOUD_URL: urls.browserProxy ?? urls.cloud,
-          BOPS_ORGO_ORIGIN: ORGO,
-          ...(dist ? { BOPS_NEXT_DIST_DIR: dist } : {}),
-        },
+        env: appEnv,
       });
     };
     say(`owner's Bops on ${ports.owner}, sam's on ${ports.sam}`);

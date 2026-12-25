@@ -791,9 +791,16 @@ export function legacyBundleSha(skillMd: string, files: { path: string; sha256: 
   return sha256Hex(entries.map((e) => `${e.path}\u0000${e.sha256}\n`).join(""));
 }
 
-/** Whether a file is a script or a program someone has to approve before it runs: executable, under scripts/, or one with a #! line. */
+/** How a program's bytes start: Linux (ELF), Windows (MZ), and the Mac's (Mach-O, one kind of chip or several). */
+const PROGRAMS = ["7f454c46", "4d5a", "cffaedfe", "cefaedfe", "feedfacf", "feedface", "cafebabe", "cafebabf"];
+const isProgram = (data?: Buffer) => !!data && PROGRAMS.some((p) => data.subarray(0, p.length / 2).toString("hex") === p);
+
+/**
+ * Whether a file is a script or a program someone has to approve before it runs: executable, under scripts/, one with
+ * a #! line, or a program by its own first bytes (Windows has no executable mark, so there nothing else tells).
+ */
 export const isScript = (f: { path: string; content: string | null; data?: Buffer; executable: boolean }) =>
-  f.executable || f.path.startsWith("scripts/") || (f.content !== null ? f.content.startsWith("#!") : f.data?.subarray(0, 2).toString("latin1") === "#!");
+  f.executable || f.path.startsWith("scripts/") || (f.content !== null ? f.content.startsWith("#!") : f.data?.subarray(0, 2).toString("latin1") === "#!" || isProgram(f.data));
 
 /** The next patch after the highest version (0.1.0 when there's none). */
 export function nextVersion(versions: string[]): string {

@@ -1,14 +1,17 @@
 // Ending what a test or the two-person stack started (scripts/test-browser-relay.mjs, scripts/dev-two-person.mjs), and
 // removing its temp folder only once nothing of it runs: a Chrome killed with SIGKILL is still writing its profile for
 // a moment after kill() returns, and removing the folder then fails (ENOTEMPTY) or leaves it behind.
+import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Whether any process of the group `pid` leads still runs (a child started with `detached: true` leads its own). */
 export function groupAlive(pid) {
+  // Windows has no process groups: the leader stands for its tree, which its kills take with it.
+  const target = process.platform === "win32" ? pid : -pid;
   try {
-    process.kill(-pid, 0);
+    process.kill(target, 0);
     return true;
   } catch (e) {
     return e.code === "EPERM";
@@ -19,6 +22,11 @@ export function groupAlive(pid) {
 export function killGroup(pid) {
   // Only a real child's group: kill(-0) would be this process's own.
   if (!Number.isInteger(pid) || pid <= 1) return;
+  if (process.platform === "win32") {
+    // No groups on Windows: the tree kill is its own way, and it takes what the group kill would have.
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+    return;
+  }
   try {
     process.kill(-pid, "SIGKILL");
   } catch {}

@@ -203,7 +203,7 @@ await test("Settings: Account, then Workspace with its switcher, then Orgo team 
   const panes = [];
   const m = await mount(settings(stateOf(), { props: { onPane: (p) => panes.push(p) } }));
   try {
-    assert.deepEqual(nav(m.box), ["profile", "plan", "usage", "reach", "subscriptions", "ai", "privacy", "mac", "general", "team", "chart", "bots", "logins", "email"], "in the mockup's order");
+    assert.deepEqual(nav(m.box), ["profile", "plan", "usage", "reach", "subscriptions", "ai", "privacy", "look", "mac", "services", "general", "team", "chart", "bots", "logins", "email", "repos"], "in the mockup's order");
     const text = m.box.querySelector("nav").textContent;
     assert.match(text, /Account[^]*Workspace[^]*fernway/, "the groups, the switcher as Workspace's heading");
     assert.ok(!/Yours, in every workspace|Shared with its people|Shared with you/.test(text), "no line under a group's name");
@@ -289,7 +289,7 @@ await test("the side panel: Connected by, Used in with its own workspace locked 
     await click(page.querySelector('[data-account="ca_sales"] button[aria-pressed]'));
     const panel = m.box.querySelector("[data-login-panel]");
     assert.ok(panel, "open");
-    assert.match(page.querySelector('[data-account="ca_sales"]').getAttribute("class"), /shadow-\[0_0_0_1\.5px_#0A0A0A\]/, "the sign in picked, outlined");
+    assert.match(page.querySelector('[data-account="ca_sales"]').getAttribute("class"), /shadow-\[0_0_0_1\.5px_var\(--h-0a0a0a\)\]/, "the sign in picked, outlined");
     assert.match(panel.textContent, /sales@fernway\.example\s*Gmail · in fernway · connected/);
     assert.match(panel.textContent, /Connected by\s*AR\s*Ava Reed \(you\)\s*ava@fernway\.example/);
     assert.ok(!/Working/.test(panel.textContent), "a sign in that works says nothing about it");

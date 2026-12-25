@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
+import http from "node:http";
 import { registerHooks } from "node:module";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,7 +16,7 @@ import { chromium, devices } from "playwright";
 
 // The app's plan cards, to hold the page's pricing to: lib/plan-includes.ts imports "@/cloud/protocol" the way Next resolves it.
 // A path, not a URL's: a checkout under a folder with a space in its name works too.
-const repo = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+const repo = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier.startsWith("@/")) return next(pathToFileURL(`${repo}/${specifier.slice(2)}.ts`).href, context);
@@ -32,12 +33,18 @@ const port = await new Promise((resolve) => {
     s.close(() => resolve(port));
   });
 });
-const server = spawn("python3", ["-m", "http.server", String(port), "--bind", "127.0.0.1", "--directory", site], { stdio: "ignore" });
+const server = spawn(process.platform === "win32" ? "python" : "python3", ["-m", "http.server", String(port), "--bind", "127.0.0.1", "--directory", site], { stdio: "ignore" });
 const url = `http://127.0.0.1:${port}/`;
+const ready = () =>
+  new Promise((resolve) => {
+    const req = http.get(url, (res) => {
+      res.resume();
+      resolve((res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300);
+    });
+    req.on("error", () => resolve(false));
+  });
 for (let i = 0; ; i++) {
-  try {
-    if ((await fetch(url)).ok) break;
-  } catch {}
+  if (await ready()) break;
   if (i > 50) throw new Error("http.server didn't start");
   await new Promise((r) => setTimeout(r, 100));
 }

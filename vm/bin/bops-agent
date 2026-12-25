@@ -59,6 +59,10 @@ BRAINS="${BOPS_BRAINS:-/root/.bops/brains}"
 BOTS="${BOPS_BOTS:-/root/.bops/bots}"
 WORK="${BOPS_WORKSPACE:-/workspace}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# The runners' Python starts bops-brain through this very bash on Windows (PATH would find WSL's there,
+# which can't read a C:/ path); cygpath names it as Windows sees it. Empty elsewhere, and unused there.
+BOPS_BASH="$(cygpath -w "$BASH" 2>/dev/null || true)"
+export BOPS_BASH
 # What Claude Code may do without asking: what a Bops agent does on its own computer (the shell, files,
 # search and reading pages, a to-do list, helpers), Bops' screen and browser tools, and Ingot's tools for
 # an app's repo on this computer (a task on one has them). Anything else asks the user in Bops first (the
@@ -92,10 +96,19 @@ prof() {
 # Its process is running (or with term.pid, its terminal): the one Bops started, as its pid file says, and
 # still that one (its arguments name this thread's folder), not another that took the number after a restart.
 alive() {
-  local p
+  local p args wdir
   p="$(cat "$DIR/${1:-pid}" 2>/dev/null || true)"
   [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null || return 1
-  case "$(ps -ww -o args= -p "$p" 2>/dev/null || true)" in *"$DIR/"*) return 0 ;; esac
+  args="$(ps -ww -o args= -p "$p" 2>/dev/null || true)"
+  if [ -n "$args" ]; then
+    case "$args" in *"$DIR/"*) return 0 ;; esac
+    return 1
+  fi
+  # Windows' MSYS ps prints no arguments: /proc holds them. A native interpreter there was handed them
+  # spelled Windows' way (C:/...) while this folder is POSIX (/c/...): the same path, both spellings.
+  args="$(tr "\0" " " < "/proc/$p/cmdline" 2>/dev/null | tr "\\" "/" || true)"
+  wdir="$(printf '%s' "$DIR" | sed 's|^/\([a-z]\)/|\u\1:/')"
+  case "$args" in *"$DIR/"*|*"$wdir/"*) return 0 ;; esac
   return 1
 }
 # Wait up to $1 tenths of a second for it (or $2: term.pid's) to be gone.
@@ -262,6 +275,20 @@ case "$CMD" in
 import json, os, re, signal, subprocess, sys, time
 
 d, brain, computer, mode, sid, here, prof = sys.argv[1:8]
+# bops-brain's path, forward slashes even on Windows (bash runs it there, and eats a backslash separator).
+BRAIN = os.path.join(here, "bops-brain").replace("\\", "/") if os.name == "nt" else os.path.join(here, "bops-brain")
+# On Windows bops-brain runs through this script's own bash ($BOPS_BASH, by its Windows path); the native
+# Python here was handed path variables spelled C:/..., which MSYS' bash can't use: back to /c/... for it.
+BRAIN_CMD = [os.environ.get("BOPS_BASH") or "bash", BRAIN] if os.name == "nt" else [BRAIN]
+def msys_env():
+    out = {}
+    for k, v in os.environ.items():
+        if isinstance(v, str):
+            m = re.match(r"^([A-Za-z]):/(.+)$", v)
+            if m: v = "/" + m.group(1).lower() + "/" + m.group(2)
+        out[k] = v
+    return out
+CHILD_ENV = msys_env() if os.name == "nt" else None
 # A bot's agent's flags for bops-brain run (its bot, agent, model, effort, its other agents), checked by bops-agent start.
 prof = prof.split()
 more = sys.argv[8:]
@@ -410,7 +437,8 @@ def turn(text, out, err):
         os.write(fd, key.encode())
         os.close(fd)
     at = os.path.getsize(err_path) if os.path.exists(err_path) else 0
-    child = subprocess.Popen([os.path.join(here, "bops-brain"), "run", brain, "codex", "--computer", computer, *(["--key-file", kf] if kf else []), *flags(), "--", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+    # Windows can't exec a shell script: bops-brain goes through bash there.
+    child = subprocess.Popen([*BRAIN_CMD, "run", brain, "codex", "--computer", computer, *(["--key-file", kf] if kf else []), *flags(), "--", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=CHILD_ENV)
     try:
         child.stdin.write(text.encode("utf-8", "replace"))
         child.stdin.close()
@@ -487,6 +515,20 @@ PY
 import json, os, re, signal, subprocess, sys, time
 
 d, computer, mode, sid, here, prof = sys.argv[1:7]
+# bops-brain's path, forward slashes even on Windows (bash runs it there, and eats a backslash separator).
+BRAIN = os.path.join(here, "bops-brain").replace("\\", "/") if os.name == "nt" else os.path.join(here, "bops-brain")
+# On Windows bops-brain runs through this script's own bash ($BOPS_BASH, by its Windows path); the native
+# Python here was handed path variables spelled C:/..., which MSYS' bash can't use: back to /c/... for it.
+BRAIN_CMD = [os.environ.get("BOPS_BASH") or "bash", BRAIN] if os.name == "nt" else [BRAIN]
+def msys_env():
+    out = {}
+    for k, v in os.environ.items():
+        if isinstance(v, str):
+            m = re.match(r"^([A-Za-z]):/(.+)$", v)
+            if m: v = "/" + m.group(1).lower() + "/" + m.group(2)
+        out[k] = v
+    return out
+CHILD_ENV = msys_env() if os.name == "nt" else None
 prof = prof.split()
 more = [a for a in sys.argv[7:] if re.fullmatch(r"[A-Za-z0-9=_.:/-]+", a)]
 model = prof[prof.index("--model") + 1] if "--model" in prof and prof.index("--model") + 1 < len(prof) else ""
@@ -590,7 +632,7 @@ def turn(text, out, err, conf):
         os.close(fd)
     at = os.path.getsize(err_path) if os.path.exists(err_path) else 0
     args = ["run", "--standalone", "--format", "json", "--auto", "--session", sid, *(["--model", model] if model else []), *more]
-    child = subprocess.Popen([os.path.join(here, "bops-brain"), "run", "-", "opencode", "--computer", computer, *(["--key-file", kf] if kf else []), *flags(), "--oc-config", conf, "--", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+    child = subprocess.Popen([*BRAIN_CMD, "run", "-", "opencode", "--computer", computer, *(["--key-file", kf] if kf else []), *flags(), "--oc-config", conf, "--", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=CHILD_ENV)
     try:
         child.stdin.write(text.encode("utf-8", "replace"))
         child.stdin.close()
@@ -672,6 +714,20 @@ PY
 import json, os, re, signal, subprocess, sys, time
 
 d, computer, mode, sid, here, prof = sys.argv[1:7]
+# bops-brain's path, forward slashes even on Windows (bash runs it there, and eats a backslash separator).
+BRAIN = os.path.join(here, "bops-brain").replace("\\", "/") if os.name == "nt" else os.path.join(here, "bops-brain")
+# On Windows bops-brain runs through this script's own bash ($BOPS_BASH, by its Windows path); the native
+# Python here was handed path variables spelled C:/..., which MSYS' bash can't use: back to /c/... for it.
+BRAIN_CMD = [os.environ.get("BOPS_BASH") or "bash", BRAIN] if os.name == "nt" else [BRAIN]
+def msys_env():
+    out = {}
+    for k, v in os.environ.items():
+        if isinstance(v, str):
+            m = re.match(r"^([A-Za-z]):/(.+)$", v)
+            if m: v = "/" + m.group(1).lower() + "/" + m.group(2)
+        out[k] = v
+    return out
+CHILD_ENV = msys_env() if os.name == "nt" else None
 prof = prof.split()
 more = [a for a in sys.argv[7:] if re.fullmatch(r"[A-Za-z0-9=_.:/-]+", a)]
 SESSION = re.compile(r"session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -784,7 +840,7 @@ def turn(text, out, err, conf):
         os.close(fd)
     at = os.path.getsize(err_path) if os.path.exists(err_path) else 0
     args = ["--json", *(["--session-id", thread] if thread else []), *more, "-"]
-    child = subprocess.Popen([os.path.join(here, "bops-brain"), "run", "-", "dsh", "--computer", computer, *(["--key-file", kf] if kf else []), *flags(), "--dsh-patch", conf, "--", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+    child = subprocess.Popen([*BRAIN_CMD, "run", "-", "dsh", "--computer", computer, *(["--key-file", kf] if kf else []), *flags(), "--dsh-patch", conf, "--", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=CHILD_ENV)
     try:
         child.stdin.write(text.encode("utf-8", "replace"))
         child.stdin.close()
