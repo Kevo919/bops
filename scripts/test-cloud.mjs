@@ -2245,7 +2245,9 @@ console.log("restart: the state saved to the user's Bops Cloud first, the cloud 
   // Kept by an app at the cloud's level (offline, not refused): this Mac's changes stand, as a save's would.
   seed("u6", 4);
   await signIn("orgo_key_6", { id: "u6" });
-  assert.equal(S.getState().bots.find((b) => b.id === "sam").name, "Sam", "this Mac's copy of a bot changed on both");
+  // (A bot changed on both is this Mac's copy, each field Bops Cloud writes the other side's where only that side changed it: state-merge.ts keepBotFields.)
+  const both = S.getState().bots.find((b) => b.id === "sam");
+  assert.deepEqual([both.name, both.computerStatus], ["Samantha", "asleep"], "the newer name, which this Mac never touched, and this Mac's own change");
   assert.deepEqual(texts(), { m2: "Failed: Bops Cloud answered 426 (state_too_new)", m3: "Sam, add Dana to the list" }, "its changes and removals stand");
   assert.equal(await S.flushState(5000), true);
   signOut();

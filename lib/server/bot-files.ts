@@ -158,7 +158,8 @@ export function claimScript(name: string): string {
   return [
     `d="$HOME/Desktop"; mkdir -p "$d" || exit 3`,
     `set -C; n=${sh(name)}; i=2`,
-    `until { : > "$d/$n"; } 2>/dev/null; do [ "$i" -gt 500 ] && exit 4; n=${sh(stem)}" ($i)"${sh(ext)}; i=$((i+1)); done`,
+    // (true, not ":": a plain sh stops at a special builtin's failed redirection.)
+    `until { true > "$d/$n"; } 2>/dev/null; do [ "$i" -gt 500 ] && exit 4; n=${sh(stem)}" ($i)"${sh(ext)}; i=$((i+1)); done`,
     `printf '__BOPS_NAME__%s__BOPS_END__' "$n"`,
   ].join("\n");
 }
