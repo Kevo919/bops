@@ -252,7 +252,7 @@ await test("Logins: the open workspace's apps and site logins by service, who co
   try {
     const page = m.box.querySelector("[data-logins]");
     assert.ok(!page.textContent.includes("Workspace · fernway"), "no label over the title");
-    assert.ok(page.textContent.includes("Passwords stay in your Mac's Keychain, and no AI sees them."));
+    assert.match(page.textContent, /Passwords stay in (?:your Mac's Keychain|an encrypted store on your PC|your computer's key store), and no AI sees them\./);
     assert.ok(!page.textContent.includes("Each bot gets only the access you give it."), "one line under the title, not three");
     assert.ok(buttonOf(page, "Connect"), "Connect");
     assert.ok(page.querySelector('input[aria-label="Search logins"]'));

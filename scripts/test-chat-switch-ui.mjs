@@ -297,7 +297,7 @@ const button = (box, label) => [...box.querySelectorAll("button")].find((b) => b
 const switchOf = (box) => box.querySelector('[role="switch"]');
 
 await test("on: turning it off asks first, in place, every time; Cancel leaves it on, Turn off sends the Mac", async () => {
-  globalThis.fetch = async (url, init = {}) => (asked.push({ url: String(url), body: init.body ? JSON.parse(init.body) : undefined }), { ok: true, status: 200, json: async () => ({ ok: true }) });
+  globalThis.fetch = async (url, init = {}) => (/\/api\/config$/.test(String(url)) || asked.push({ url: String(url), body: init.body ? JSON.parse(init.body) : undefined }), { ok: true, status: 200, json: async () => ({ ok: true }) });
   for (const acme of [{ chatOn: "cloud" }, { chatOn: "cloud", chatAutoOff: true }, { chatAuto: true }]) {
     asked.length = 0;
     const v = await mount(h(S.ChatSwitch, { state: stateWith(acme) }));

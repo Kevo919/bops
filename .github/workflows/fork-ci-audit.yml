@@ -53,6 +53,8 @@ jobs:
 
       # Some suites look at the screens in a real browser.
       - run: npx playwright install --with-deps chromium
+      # The recorded browser tab's video is put together with it (test-browser-tab-e2e.mjs).
+      - run: sudo apt-get install -y --no-install-recommends ffmpeg
 
       # The UI suites run `next start` against a production build; build it here so they all see the same one.
       - run: npx next build
