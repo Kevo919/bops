@@ -1301,6 +1301,7 @@ await check("a run skipped after a long sleep keeps the thread that's still goin
 });
 
 await check("the Mac's zone is read fresh (Node keeps the one it launched with), and Node follows it", () => {
+  if (process.platform === "win32") return console.log("     (not on Windows, which has no /etc/localtime to read: a new time zone is used from the next start)");
   const dir = mkdtempSync(join(tmpdir(), "bops-test-zone-"));
   symlinkSync("/var/db/timezone/zoneinfo/Asia/Kolkata", join(dir, "localtime"));
   const tz = process.env.TZ;

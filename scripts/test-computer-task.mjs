@@ -29,9 +29,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+
+/** What the bot's computer would run its scripts with: Git's own on Windows. */
+const BASH = process.platform === "win32" ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe") : "/bin/bash";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|OPENAI|AGENTPHONE|AGENTMAIL|HONCHO|COMPOSIO|TYPESAFE|TWILIO|ORGO|CODEX|TAILSCALE)_/.test(k)) delete process.env[k];
 process.env.BOPS_DEVICE_SEED = "test-computer-task";
@@ -334,7 +337,7 @@ const log = join(scratch, "xdotool.log");
 writeFileSync(join(bin, "xdotool"), `#!/bin/sh\nnode -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify({ display: process.env.DISPLAY, args: process.argv.slice(2) }) + "\\n")' ${JSON.stringify(log)} "$@"\n`, { mode: 0o755 });
 const run = join(scratch, "run");
 mkdirSync(run);
-execFileSync("/bin/bash", ["-c", script.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: ["ignore", "ignore", "ignore"] });
+execFileSync(BASH, ["-c", script.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: ["ignore", "ignore", "ignore"] });
 const xdo = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 assert.ok(xdo.every((x) => x.display === `:${display}`));
 assert.deepEqual(
@@ -998,7 +1001,7 @@ assert.equal(userText(toldFail), "(From Bops: Action 2 of 3 (pressed Foo) failed
 const failScript = bash.slice(bashF).find((c) => c.includes("@@bops-act@@"));
 writeFileSync(join(bin, "xdotool"), `#!/bin/sh\nnode -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify({ args: process.argv.slice(2) }) + "\\n")' ${JSON.stringify(log)} "$@"\n[ "$1" = key ] && { echo "Invalid key sequence '$3'" >&2; exit 1; }\nexit 0\n`, { mode: 0o755 });
 writeFileSync(log, "");
-const ran = execFileSync("/bin/bash", ["-c", failScript.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: ["ignore", "pipe", "ignore"] }).toString();
+const ran = execFileSync(BASH, ["-c", failScript.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: ["ignore", "pipe", "ignore"] }).toString();
 const failedXdo = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l).args);
 assert.deepEqual(failedXdo, [["mousemove", "--sync", "1", "2"], ["click", "1"], ["key", "--", "Foo"], ["keyup", "ctrl", "alt", "shift", "super"]], "nothing after the failed one, and keys let go");
 assert.equal(ran.trim(), "@@bops-act@@1 Invalid key sequence 'Foo'");
@@ -1016,7 +1019,7 @@ const clipped = join(scratch, "clipboard.log");
 writeFileSync(join(bin, "xclip"), `#!/bin/sh\ncat >> ${JSON.stringify(clipped)}; echo "|" >> ${JSON.stringify(clipped)}\n`, { mode: 0o755 });
 writeFileSync(join(bin, "xdotool"), `#!/bin/sh\nnode -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify({ args: process.argv.slice(2) }) + "\\n")' ${JSON.stringify(log)} "$@"\n`, { mode: 0o755 });
 writeFileSync(log, "");
-assert.equal(execFileSync("/bin/bash", ["-c", typeScript.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "@@bops-act@@");
+assert.equal(execFileSync(BASH, ["-c", typeScript.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "@@bops-act@@");
 assert.equal(readFileSync(clipped, "utf8"), `${LONG}|\nCafé ✓|\n`, "pasted as written");
 assert.deepEqual(
   readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l).args),

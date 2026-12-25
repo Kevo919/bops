@@ -17,6 +17,7 @@ import {
   freeSlug,
   frontmatterWarnings,
   isScript,
+  runsItself,
   isVersion,
   junkReason,
   labelOf,
@@ -719,12 +720,14 @@ function readTree(dir: string, max = BUNDLE_LIMITS.files * 4): ReadTree {
         continue;
       }
       if (!st.isFile()) continue;
-      const executable = (st.mode & 0o111) !== 0;
+      let executable = (st.mode & 0o111) !== 0;
       if (st.size > BUNDLE_LIMITS.file) {
         files.push({ path: rel, content: "", executable, size: st.size });
         continue;
       }
       const buf = readFileSync(/*turbopackIgnore: true*/ full);
+      // Windows keeps no executable mark: without this a script would reach the bot's Linux computer unable to run.
+      if (process.platform === "win32") executable = runsItself(buf);
       const text = textOf(rel, buf);
       files.push(text !== null ? { path: rel, content: text, executable, size: st.size } : { path: rel, content: null, data: buf, executable, size: st.size });
     }

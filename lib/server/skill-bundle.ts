@@ -795,6 +795,9 @@ export function legacyBundleSha(skillMd: string, files: { path: string; sha256: 
 const PROGRAMS = ["7f454c46", "4d5a", "cffaedfe", "cefaedfe", "feedfacf", "feedface", "cafebabe", "cafebabf"];
 const isProgram = (data?: Buffer) => !!data && PROGRAMS.some((p) => data.subarray(0, p.length / 2).toString("hex") === p);
 
+/** Whether a file's own bytes say it's run as it is: a #! line, or a program's first bytes. What Windows goes by, having no executable mark. */
+export const runsItself = (data: Buffer) => data.subarray(0, 2).toString("latin1") === "#!" || isProgram(data);
+
 /**
  * Whether a file is a script or a program someone has to approve before it runs: executable, under scripts/, one with
  * a #! line, or a program by its own first bytes (Windows has no executable mark, so there nothing else tells).

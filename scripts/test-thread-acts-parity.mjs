@@ -451,5 +451,6 @@ await test("an answer: Allow once, Deny with words, Always allow (the rule, and 
 
 console.log(`\nthread acts parity: ${passed} passed, ${failed} failed`);
 await later(200);
-rmSync(scratch, { recursive: true, force: true });
+process.chdir(tmpdir()); // (Windows removes no folder a program is in.)
+rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 process.exit(failed ? 1 : 0);

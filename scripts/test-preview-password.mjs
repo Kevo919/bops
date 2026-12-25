@@ -632,7 +632,7 @@ await check("a Preview deploy this Bops queued gets a new password once, as it g
   assert.equal(previewLink().password, now);
   // Published goes live (a Publish, an Apply variables): its project isn't the Preview's, so nothing. (Made as an older
   // Bops made it with the first Preview; this one makes it only on Publish or a domain.)
-  const O = await import(`${root}/lib/server/orgo.ts`);
+  const O = await import(pathToFileURL(`${root}/lib/server/orgo.ts`).href);
   if (!prodProject()) assert.ok((await O.deploys.create("c_a", { repo: REPO, name: L.newLabel("prod", REPO, "recipe-box"), port: 3190, publicUrl: false })).enabled);
   const prod = prodProject();
   prod.deployments.push({ id: randomUUID(), project_id: prod.id, state: "succeeded", source_version: HEAD, created_at: iso(), finished_at: iso() });
@@ -1032,7 +1032,7 @@ await check("a post is for the account whose state it was set in: that account n
 /* ---------------- The owner's Mac puts Bops Cloud's copy right ---------------- */
 
 await check("the owner's Mac, reading Orgo for members, tells Bops Cloud what Orgo has where its copy for that link is another and older than the read (only over the entry it saw); never over a fresh one, one the same, or one for another link; none for a link that asks for none", async () => {
-  const F = await import(`${root}/lib/server/apps-for-members.ts`);
+  const F = await import(pathToFileURL(`${root}/lib/server/apps-for-members.ts`).href);
   const GRACE = F.CLOUD_FIX_AFTER_MS;
   const orgo = { on: true, password: "Nw3pass" };
   let asked = 0;

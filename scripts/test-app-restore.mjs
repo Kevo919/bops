@@ -554,7 +554,7 @@ await check("A co-owner's restore: from the owner's Mac in their name, and as a 
   assert.equal(ingotFake.changesets[0].author.name, "Sam via Alex");
   assert.equal(mac.restored, ingotFake.changesets[0].id);
   // On its computer's runner (cloud/turns.ts takeAppJob): Ingot with the computer's token, its folder read and pulled there.
-  const RK = await import(`${root}/lib/server/runner-key.ts`);
+  const RK = await import(pathToFileURL(`${root}/lib/server/runner-key.ts`).href);
   const keys = join(scratch, "co-owner-runner");
   const tokens = join(scratch, "co-owner-tokens");
   mkdirSync(keys, { mode: 0o700 });

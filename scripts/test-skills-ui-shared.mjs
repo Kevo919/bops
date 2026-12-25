@@ -86,7 +86,7 @@ const { createRoot } = await import("react-dom/client");
 const { act, createElement: h } = await import("react");
 const { SkillsPage } = await import(pathToFileURL(`${root}/components/app/skills.tsx`).href);
 const { MemoryView } = await import(pathToFileURL(`${root}/components/app/memory-categories.tsx`).href);
-const { sharedWsId } = await import(`${root}/lib/shared.ts`);
+const { sharedWsId } = await import(pathToFileURL(`${root}/lib/shared.ts`).href);
 const { SkillDrafts, OpenSkill } = await import(pathToFileURL(`${root}/components/app/skill-drafts.tsx`).href);
 
 let passed = 0;

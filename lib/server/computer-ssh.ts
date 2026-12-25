@@ -53,7 +53,8 @@ $ErrorActionPreference='Stop'
 $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $p=$env:BOPS_SSH_ACL_PATH
 $dir=$env:BOPS_SSH_ACL_DIR -eq '1'
-$acl=Get-Acl -LiteralPath $p
+# (Not Get-Acl: finding its module, with this small an environment, can take longer than the whole wait.)
+$acl=if($dir){[System.IO.Directory]::GetAccessControl($p)}else{[System.IO.File]::GetAccessControl($p)}
 $owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier])
 # Run as an administrator, Windows makes the Administrators group a new file's owner: it becomes this user's.
 $admins=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')

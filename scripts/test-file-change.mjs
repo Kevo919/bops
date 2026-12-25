@@ -1163,6 +1163,7 @@ await check("no dashes in anything it said, and no key value anywhere", () => {
 
 server.close();
 pics.close();
-rmSync(scratch, { recursive: true, force: true });
+process.chdir(tmpdir()); // (Windows removes no folder a program is in.)
+rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 console.log(`\nfile change: ${passed} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

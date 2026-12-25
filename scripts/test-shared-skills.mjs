@@ -519,6 +519,7 @@ await check("nothing said has a dash or says Orbit, and no body or key was logge
 });
 
 server.close();
-rmSync(scratch, { recursive: true, force: true });
+process.chdir(tmpdir()); // (Windows removes no folder a program is in.)
+rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

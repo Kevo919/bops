@@ -290,7 +290,7 @@ await check("A new skill is a folder and a draft: its bots don't see it until it
   assert.deepEqual([report.slug, report.status, report.version, report.botIds, report.source], ["weekly-report", "draft", undefined, [], "bops"]);
   const dir = join(dataDir(), "ws_main", "skills", "weekly-report");
   assert.equal(readFileSync(join(dir, "SKILL.md"), "utf8"), '---\nname: weekly-report\ndescription: "Sums up the week when asked for \\"the weekly report\\""\n---\n\n# Weekly report\n\n1. Read the chat.\n');
-  assert.notEqual(statSync(join(dir, "scripts", "sum.sh")).mode & 0o111, 0, "its script executable in its folder");
+  if (process.platform !== "win32") assert.notEqual(statSync(join(dir, "scripts", "sum.sh")).mode & 0o111, 0, "its script executable in its folder");
   assert.deepEqual(W.skillsFor("boppy"), [], "a draft isn't any bot's yet");
   assert.equal(W.readSkill("boppy", "Weekly report"), `No skill called "Weekly report". Your labels: Apps and source control (${OWN_APPS}). Open one with read_skill and label to see its skills.`, "Bops' own only");
   // The same name again: its own slug.
@@ -1091,7 +1091,7 @@ await check("Programs: a binary file is kept byte for byte (checked, written, re
   }).ref;
   const dir = join(dataDir(), "ws_main", "apps", made.slug);
   assert.deepEqual(readFileSync(join(dir, "bin", "invoice")), PROGRAM, "the program on disk, exact");
-  assert.notEqual(statSync(join(dir, "bin", "invoice")).mode & 0o111, 0, "and executable");
+  if (process.platform !== "win32") assert.notEqual(statSync(join(dir, "bin", "invoice")).mode & 0o111, 0, "and executable");
   assert.deepEqual(readFileSync(join(dir, "assets", "logo.png")), PNG);
   const d = W.skillDetail("ws_main", "app", made.slug);
   assert.deepEqual(d.files.map((f) => [f.path, f.binary, f.script, f.size]), [["assets/logo.png", true, false, PNG.length], ["bin/invoice", true, true, PROGRAM.length], ["notes.txt", false, false, 12]]);
@@ -1195,7 +1195,7 @@ await check("Apps with programs and Orgo: sent as type app with the program as c
   assert.deepEqual([pulled.kind, pulled.version, pulled.remoteId], ["app", "1.0.0", "sk_prog"]);
   assert.deepEqual(readFileSync(join(dataDir(), "p_two", "apps", "orgo-tool", "bin", "tool")), PROGRAM);
   assert.deepEqual(readFileSync(join(dataDir(), "p_two", ".versions", "apps", "orgo-tool", "1.0.0", "img", "logo.png")), PNG);
-  assert.notEqual(statSync(join(dataDir(), "p_two", "apps", "orgo-tool", "bin", "tool")).mode & 0o111, 0);
+  if (process.platform !== "win32") assert.notEqual(statSync(join(dataDir(), "p_two", "apps", "orgo-tool", "bin", "tool")).mode & 0o111, 0);
   // A file that doesn't match its sha256: the skill isn't brought, nothing of it written.
   remote.skills.push({ id: "sk_bad", pid: "p_two", slug: "bad-tool", name: "Bad tool", description: "Spoiled", type: "app", status: "published", bot_ids: [], source: "orgo", version: "1.0.0", body: "---\nname: bad-tool\ndescription: Spoiled\n---\n# Bad tool\n", files: [{ path: "bin/tool", content_base64: PROGRAM.toString("base64"), badSha: "0".repeat(64) }], updated_at: new Date().toISOString() });
   const bad = await W.syncSkills("ws_two");
