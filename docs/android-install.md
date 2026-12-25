@@ -76,7 +76,7 @@ When the phone sees a connected watch without Bops, it offers **Get Bops on your
 
 - **Phone app:** when a newer build is out, Bops asks once. **Watch & updates → Update this phone app** downloads it, checks its fingerprint, and Android asks you to confirm. The first time, Android asks you to allow Bops to install apps.
 - **Watch app:** after the phone is updated, **Send update to watch** sends the matching watch app over the watch's own link. Open Bops on the watch and tap **Install update**.
-- Updates install over the old app because every build is signed with one permanent key (`android/signing/`, unlocked in CI by the `ANDROID_SIGNING_PASSWORD` secret). Builds made before that key existed need one uninstall first.
+- Updates install over the old app because every published build is signed with the same Bops key ([how](../android/signing/README.md)). Builds from before that key (debug-signed) need one uninstall first, on the phone and on the watch.
 
 ### From a PC instead
 `adb pair <ip:pairing-port> <code>`, `adb connect <ip:port>`, `adb install bops-watch.apk` (Google's platform-tools).
@@ -88,7 +88,7 @@ Open the same link again, download, and tap **Install** (or **Update**).
 The release page says how this build was signed:
 
 - **release-signed**: the new version installs over the old one. Your saved servers stay.
-- **debug-signed**: Android will say the app "conflicts with an existing package" or "isn't installed". Uninstall Bops first (long-press the icon → **Uninstall**), then install the new one and pair again. This happens because no signing key has been set up for the repo yet. Once one has, updates install normally. The first release-signed build also needs this one-time uninstall.
+- **debug-signed** (older builds): Android will say the app "conflicts with an existing package" or "isn't installed" when you put a release-signed build over it. Uninstall Bops first (long-press the icon → **Uninstall**), then install the new one. Uninstalling erases the app's saved servers and pairing codes on that phone, so pair again afterwards. Nothing on your PC or server is lost. You only do this once.
 
 To see the release notes and earlier details: https://github.com/Kevo919/bops/releases/tag/android-latest
 

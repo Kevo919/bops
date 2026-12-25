@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Stops here if the keystore holds a key that was exposed (../signing/README.md).
+apply(from = rootProject.file("signing/refuse-exposed-key.gradle.kts"))
+
 // Same version numbering and signing as the phone app (see ../app/build.gradle.kts). The watch app MUST share
 // the phone app's package name and signing key: that's how Wear OS's Data Layer lets the two talk.
 val ciVersionCode = System.getenv("BOPS_VERSION_CODE")?.toIntOrNull()
