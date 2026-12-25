@@ -2343,7 +2343,7 @@ async function pcClaudeTurns(sessionId: string, o: { s: Session; b: Bot; folder:
   );
   const promptFile = join(/*turbopackIgnore: true*/ conf, "prompt.md");
   const owner = ownerName();
-  const brief = agentBrief(o.s, o.b, { mac: true, display: o.display, apps: false, appTools: false, dataTools: false, full: o.full, onMac: o.onMac, vaultTool: false, ui: false, outside: o.outside, memory: "", count: true, brain: true });
+  const brief = agentBrief(o.s, o.b, { mac: true, display: o.display, apps: false, appTools: false, dataTools: false, full: o.full, onMac: o.onMac, vaultTool: false, ui: false, outside: o.outside, memory: "", count: true, brain: true, admin: false });
   writeFileSync(
     /*turbopackIgnore: true*/ promptFile,
     `${brief}\n\nYou run as Claude Code on ${owner}'s PC, for Bops, on ${owner}'s Claude plan. Your working folder is this task's own: keep your files there. Read, Edit and Write work there by themselves, and can't change files anywhere else; the shell (Bash), reading a file elsewhere, WebFetch or opening a new website, and a click, typing or a form in the browser ask ${owner} in Bops first and wait for their answer; if they say no, don't do it another way. Your browser tools (mcp__browser__*) drive the bot's own Chrome on this PC. You can't see or control ${owner}'s other apps or the desktop here: if the task needs that, say so plainly in your answer and don't pretend it was done.`,
