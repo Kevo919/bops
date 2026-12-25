@@ -313,7 +313,7 @@ function WidgetCard({ state, page, widget: w, index, editing, links }: { state: 
     <section className="motion-widget-in flex h-full min-h-[132px] flex-col rounded-[16px] bg-white p-3.5 shadow-[0_0_0_1px_var(--color-rule)]" data-widget={w.kind} data-widget-id={w.id} aria-label={w.title ?? WIDGET_KINDS[w.kind].name}>
       {/* In Edit the title takes a line of its own, in full, with the tools under it: a small card's name isn't cut short. */}
       <div className={`flex min-h-6 items-center gap-1.5 pb-1.5 ${editing ? "flex-wrap" : ""}`}>
-        <span className={`min-w-0 flex-1 text-[12px] font-semibold uppercase leading-4 tracking-[0.04em] text-pencil ${editing ? "basis-full break-words" : "truncate"}`} data-widget-title>
+        <span className={`min-w-0 flex-1 text-[12.5px] font-semibold leading-4 text-pencil ${editing ? "basis-full break-words" : "truncate"}`} data-widget-title>
           {w.title ?? WIDGET_KINDS[w.kind].name}
         </span>
         {editing && (

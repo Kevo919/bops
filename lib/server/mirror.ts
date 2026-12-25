@@ -73,7 +73,10 @@ class Mirror {
   private tabsJson = "";
   error?: string;
 
-  constructor(private endpoint: string) {
+  // (Not a parameter property: Node runs this file as it is in the tests.)
+  private endpoint: string;
+  constructor(endpoint: string) {
+    this.endpoint = endpoint;
     void this.connect();
   }
 

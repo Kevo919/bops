@@ -304,7 +304,7 @@ await test("View changes opens the app's tab, at its History", async () => {
   }
   const src = readFileSync(`${root}/components/app/hosted-apps.tsx`, "utf8");
   assert.match(src, /atHistory=\{intent === "history"\}/);
-  assert.match(src, /<div ref=\{historyBox\} data-history /);
+  assert.match(src, /<div data-history-panel ref=\{historyBox\}>/);
 });
 
 await test("nothing on the card has a dash", async () => {
