@@ -75,7 +75,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { standInProgram } from "./stand-in-program.mjs";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|OPENAI|AGENTPHONE|AGENTMAIL|HONCHO|COMPOSIO|TYPESAFE|TWILIO|ORGO|CODEX|TAILSCALE|TREG|INGOT)_/.test(k)) delete process.env[k];
 process.env.TZ = "America/New_York";
@@ -190,8 +189,9 @@ process.on("SIGINT", end);
 }
 `,
 );
-process.env.BOPS_SSH_BIN = standInProgram(bin, "ssh", join(bin, "ssh.mjs"));
-process.env.BOPS_SSH_KEYGEN_BIN = standInProgram(bin, "ssh-keygen", join(bin, "ssh-keygen.mjs"));
+for (const name of ["ssh", "ssh-keygen"]) writeFileSync(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${join(bin, `${name}.mjs`)}" "$@"\n`, { mode: 0o755 });
+process.env.BOPS_SSH_BIN = join(bin, "ssh");
+process.env.BOPS_SSH_KEYGEN_BIN = join(bin, "ssh-keygen");
 /** What the stand in ssh is told (ssh.json), and what the stand ins said (each a line). */
 const sshSays = (o) => writeFileSync(join(bin, "ssh.json"), JSON.stringify(o));
 const logLines = (name) => {
