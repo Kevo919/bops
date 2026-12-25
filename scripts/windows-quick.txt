@@ -1,2 +1,1 @@
 test-hosted-apps
-test-pc-task-runner
