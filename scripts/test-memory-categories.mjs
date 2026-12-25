@@ -727,8 +727,11 @@ await section("A first look at memory: the card first, then the newest facts, so
 
   // The file: <userDir>/memory-categories/bops.json, the user's only.
   const dir = join(work, ".data", "memory-categories");
-  assert.equal(mode(dir), 0o700, "the folder is the user's only");
-  assert.equal(mode(fileFor("bops")), 0o600, "and so is the file");
+  // (Windows has no such rights on a file: there the user's own profile folder is what keeps others out.)
+  if (process.platform !== "win32") {
+    assert.equal(mode(dir), 0o700, "the folder is the user's only");
+    assert.equal(mode(fileFor("bops")), 0o600, "and so is the file");
+  }
   assert.deepEqual(readdirSync(dir), ["ws-ws_main.json"], "kept per workspace, no temp files left");
   assert.deepEqual(pick(idx, ["v", "ws", "bank", "tomb", "error"]), { v: 1, ws: MAIN, bank: "bops", tomb: { items: {}, facts: {} }, error: undefined });
   assert.equal(Object.keys(idx.facts).length, 13);

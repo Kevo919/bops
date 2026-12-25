@@ -61,8 +61,17 @@ function run(file) {
   });
 }
 
+/** What a bot's own Linux computer runs (its scripts, its runner, its brains): they need bash, /proc and Unix file rights. Linux runs these suites. */
+const LINUX_ONLY = new Set(["test-bops-repo-sh.mjs", "test-bot-env.mjs", "test-brains.mjs", "test-cli-agents.mjs", "test-runner-install.mjs", "test-runner-mode.mjs", "test-vm-identity.mjs"]);
+
 const failed = [];
+let skipped = 0;
 for (const file of suites) {
+  if (process.platform === "win32" && LINUX_ONLY.has(file)) {
+    skipped++;
+    console.log(`SKIP  ${file}  (what a bot's Linux computer runs: tested on Linux)`);
+    continue;
+  }
   const r = await run(file);
   console.log(`${r.ok ? "PASS" : "FAIL"}  ${file}  ${r.secs}s${r.ok ? "" : `  (${r.why})`}`);
   if (r.ok) continue;
@@ -72,5 +81,5 @@ for (const file of suites) {
   const tail = r.lines.filter((l) => l.trim()).slice(-TAIL);
   console.log([...new Set([...said, ...tail])].map((l) => `      ${l.slice(0, 400)}`).join("\n"));
 }
-console.log(`\n${suites.length - failed.length} of ${suites.length} suites passed${failed.length ? `. Failed: ${failed.join(", ")}` : ""}`);
+console.log(`\n${suites.length - skipped - failed.length} of ${suites.length - skipped} suites passed${skipped ? `, ${skipped} skipped` : ""}${failed.length ? `. Failed: ${failed.join(", ")}` : ""}`);
 process.exit(failed.length ? 1 : 0);

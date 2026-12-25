@@ -1,0 +1,4 @@
+# The scripts that go to the bots' Linux computers must keep Unix line ends, also when this is checked out on Windows.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf

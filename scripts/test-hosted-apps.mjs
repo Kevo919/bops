@@ -2303,7 +2303,7 @@ await check("On a bot's computer: Orgo's refusals of its computer's own sign in 
 });
 
 await check("Link and Bring in asked from a shared workspace (githubJob): on a bot's computer only for an app at home there with a bot there given the GitHub key, said in words before anything is read; on this Mac a Link to a folder GitHub doesn't have yet keeps only the point, one the app's computer may keep too; the owner's own route says to use the shared Your Apps while one is open", async () => {
-  const { hostingChangeAllowed, hostingScope } = await import(`${root}/cloud/computer-scope.ts`);
+  const { hostingChangeAllowed, hostingScope } = await import(pathToFileURL(`${root}/cloud/computer-scope.ts`).href);
   const was = structuredClone(hostedApps()["recipe-box"]);
   const cfg = { repo: "acme/site", branch: "main", path: "app" };
   const boppyBot = () => S.getState().bots.find((b) => b.id === "boppy");
@@ -2361,7 +2361,7 @@ await check("Link and Bring in asked from a shared workspace (githubJob): on a b
   S.update((s) => void delete s.workspaces.find((w) => w.id === WS).hostedApps["recipe-box"].github);
   assert.deepEqual(await job(), { ok: false, said: "Set where it lives on GitHub first." });
   // The owner's own route, while a workspace someone shared is open: those are done in that workspace's Your Apps.
-  const { orgoKey } = await import(`${root}/lib/server/orgo-auth.ts`);
+  const { orgoKey } = await import(pathToFileURL(`${root}/lib/server/orgo-auth.ts`).href);
   globalThis.bopsShared = { user: S.stateUser(), key: orgoKey(), copy: { openNow: () => ({ id: "shared_p" }), data: () => ({}), close() {} }, subscriber: { stop() {} } };
   try {
     for (const action of ["github", "githubLink", "githubPull"]) {
@@ -2658,7 +2658,7 @@ await check("More asked of that task straight from the chat, with no bot turn (a
   await replyTo("ses_reply_never", "Now put the old title back");
   assert.equal(sessionOf("ses_reply_never").app.deployAfter, undefined, "never asked to deploy");
   // The thread's own reply box.
-  const ReplyRoute = await import(`${root}/app/api/sessions/[sessionId]/reply/route.ts`);
+  const ReplyRoute = await import(pathToFileURL(`${root}/app/api/sessions/[sessionId]/reply/route.ts`).href);
   const box = async (id, text) => {
     const res = await ReplyRoute.POST(new Request(`http://localhost:3210/api/sessions/${id}/reply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) }), { params: Promise.resolve({ sessionId: id }) });
     assert.deepEqual(await res.json(), { ok: true, watch: null });
@@ -7246,8 +7246,8 @@ await check("While work on one of the workspace's apps is under way (a left over
 });
 
 await check("What members see of each computer's room (appsForMembers.room): keyed by its room key (never its id, nor its group's key, which a rename takes), the numbers, the apps on it by name, its bot's id; a change of room is written at once, the same room isn't; a computer whose room can't be read has none; none for one that's gone", async () => {
-  const F = await import(`${root}/lib/server/apps-for-members.ts`);
-  const { groupKeyOf, roomKeyOf } = await import(`${root}/cloud/group-key.ts`);
+  const F = await import(pathToFileURL(`${root}/lib/server/apps-for-members.ts`).href);
+  const { groupKeyOf, roomKeyOf } = await import(pathToFileURL(`${root}/cloud/group-key.ts`).href);
   const app = (name, hosting = { botId: "boppy", computerId: "c_secret" }) => ({ name, head: "cs-2", updatedAt: 9, hosting, serving: null, live: null, preview: { projectId: "p_secret", url: null, label: null, serving: null, live: null } });
   let room = { used: 6, limit: 10, urlsUsed: 3, urlsLimit: 10, apps: 2, bot: "boppy" };
   const asked = [];
@@ -7322,8 +7322,8 @@ await check("What members see of each computer's room (appsForMembers.room): key
 
 // This Bops as the app's computer's runner: its computer's own Orgo key in a file only it can read (runner-key.ts), which
 // Orgo's profile says is that computer's, and no identity here (as test-computer-task.mjs runs one).
-const RK = await import(`${root}/lib/server/runner-key.ts`);
-const OA = await import(`${root}/lib/server/orgo-auth.ts`);
+const RK = await import(pathToFileURL(`${root}/lib/server/runner-key.ts`).href);
+const OA = await import(pathToFileURL(`${root}/lib/server/orgo-auth.ts`).href);
 const runnerDir = join(scratch, "runner-key");
 mkdirSync(runnerDir, { mode: 0o700 });
 writeFileSync(join(runnerDir, ".orgo-secrets.env"), `export ORGO_API_KEY=${ORGO_KEY}\n`, { mode: 0o600 });
@@ -7545,8 +7545,8 @@ await check("On a bot's computer, what members see of its apps (appsViewHere): o
 });
 
 await check("A computer's apps view carries its room as the owner's Mac reads it for members, read from its two lists with its own sign in: by its room key (never its id), every app whose home it is by name, the bot it's named for; null (no line now) with no cap or a read that failed", async () => {
-  const AV = await import(`${root}/lib/server/apps-view-share.ts`);
-  const { roomKeyOf } = await import(`${root}/cloud/group-key.ts`);
+  const AV = await import(pathToFileURL(`${root}/lib/server/apps-view-share.ts`).href);
+  const { roomKeyOf } = await import(pathToFileURL(`${root}/cloud/group-key.ts`).href);
   const posts = [];
   const on = (c) => [web.projects.filter((p) => p.computerId === c).length, web.urls.filter((u) => u.computerId === c).length];
   const here = Object.entries(hostedApps()).filter(([, h]) => !h.lost && h.computerId === "c_boppy").map(([n]) => n).sort();
@@ -7593,9 +7593,9 @@ await check("A computer's apps view carries its room as the owner's Mac reads it
 });
 
 await check("One lease per app through Bops Cloud (app-lease.ts holdApp, under withApp): taken and freed around a deploy and a restore; a removal refused at once while a deploy holds it; a deploy waits for another, then refuses at 2 minutes; the Mac goes ahead when Bops Cloud is out of reach or from before, a runner refuses after 3 tries; nothing asked in a job's turn; its renew stops once it's freed", async () => {
-  const AL = await import(`${root}/lib/server/app-lease.ts`);
-  const TC = await import(`${root}/lib/server/turn-context.ts`);
-  const { APP_BUSY } = await import(`${root}/cloud/protocol.ts`);
+  const AL = await import(pathToFileURL(`${root}/lib/server/app-lease.ts`).href);
+  const TC = await import(pathToFileURL(`${root}/lib/server/turn-context.ts`).href);
+  const { APP_BUSY } = await import(pathToFileURL(`${root}/cloud/protocol.ts`).href);
   /** What Bops Cloud was sent, and how it answers (`fails`: no answer at all). */
   const sent = [];
   let answer = () => ({ status: 200, body: { ok: true, until: Date.now() + 90_000 } });
