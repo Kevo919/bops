@@ -647,6 +647,13 @@ await test("approve tool: asks the owner through Bops for a PC task's click; nev
   assert.equal(asked.length, n + 1);
   assert.equal(runner.insideWorkspace(workspace, "."), true);
   assert.equal(runner.insideWorkspace(join(tmp, "missing"), "x"), false, "anything that can't be checked is outside");
+  // A share or device path on Windows is told from its words, before the disk is touched.
+  const ws = "C:\\Users\\kay\\.bops\\workspace\\t1";
+  for (const off of ["\\\\host\\share\\x.txt", "//host/share/x.txt", "\\\\?\\C:\\x.txt", "/\\host\\share\\x"]) assert.equal(runner.offThisPc(ws, off, "win32"), true, off);
+  for (const on of [".", "notes.txt", "a\\b.txt", "C:\\Windows\\x.txt", "..\\x.txt"]) assert.equal(runner.offThisPc(ws, on, "win32"), false, on);
+  assert.equal(runner.offThisPc("\\\\nas\\me\\t1", "notes.txt", "win32"), false, "a workspace on a share keeps its own files");
+  assert.equal(runner.offThisPc("\\\\nas\\me\\t1", "\\\\nas\\me\\t10\\x", "win32"), true, "but not a neighbour's");
+  assert.equal(runner.offThisPc("/tmp/t1", "//host/share", "linux"), false);
 
   // No answer in time: a no, and said in the thread.
   globalThis.__late = true;
