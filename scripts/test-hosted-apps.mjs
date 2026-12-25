@@ -75,6 +75,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { standInProgram } from "./stand-in-program.mjs";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|OPENAI|AGENTPHONE|AGENTMAIL|HONCHO|COMPOSIO|TYPESAFE|TWILIO|ORGO|CODEX|TAILSCALE|TREG|INGOT)_/.test(k)) delete process.env[k];
 process.env.TZ = "America/New_York";
@@ -148,7 +149,6 @@ writeFileSync(
 import net from "node:net";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { standInProgram } from "./stand-in-program.mjs";
 const here = dirname(process.argv[1]);
 const a = process.argv.slice(2);
 appendFileSync(join(here, "ssh.log"), JSON.stringify({ pid: process.pid, argv: a }) + "\\n");

@@ -547,7 +547,12 @@ await test("no key reaches Claude Code, its events, a log or the state", () => {
   const seen = JSON.parse(readFileSync(join(home, "fake-claude.json"), "utf8"));
   const envText = JSON.stringify(seen.env);
   for (const v of [EXEC_KEY, ...Object.values(PLANTED)]) assert.ok(!envText.includes(v), "no planted secret in Claude Code's environment");
-  for (const k of Object.keys(seen.env)) assert.doesNotMatch(k, /^(OPENAI|ANTHROPIC|BOPS|CLAUDE_CODE)_/, `${k} isn't passed`);
+  // On Windows the turn starts behind Bops' launcher, whose own two settings reach it too: a file's address and a wait.
+  const launcher = process.platform === "win32" ? { BOPS_JOB_GO: /[\\/][^\\/]+$/, BOPS_JOB_WAIT_MS: /^\d+$/ } : {};
+  for (const [k, v] of Object.entries(seen.env)) {
+    if (launcher[k]) assert.match(v, launcher[k], `${k} holds only what the launcher needs`);
+    else assert.doesNotMatch(k, /^(OPENAI|ANTHROPIC|BOPS|CLAUDE_CODE)_/, `${k} isn't passed`);
+  }
   assert.equal(seen.env.HOME, home, "its own sign in, found from the user's home");
   const evText = JSON.stringify(events);
   assert.ok(!evText.includes(EXEC_KEY), "a key Claude Code happened to say is hidden");
