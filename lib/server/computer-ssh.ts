@@ -54,7 +54,12 @@ $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $p=$env:BOPS_SSH_ACL_PATH
 $dir=$env:BOPS_SSH_ACL_DIR -eq '1'
 $acl=Get-Acl -LiteralPath $p
-if($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $sid){throw "Unexpected SSH file owner"}
+$owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+# Run as an administrator, Windows makes the Administrators group a new file's owner: it becomes this user's.
+$admins=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$me=[System.Security.Principal.WindowsPrincipal]::new([System.Security.Principal.WindowsIdentity]::GetCurrent())
+if($owner -eq $admins -and $me.IsInRole($admins)){$acl.SetOwner($sid)}
+elseif($owner -ne $sid){throw "Unexpected SSH file owner"}
 $acl.SetAccessRuleProtection($true,$false)
 foreach($old in @($acl.Access)){$acl.RemoveAccessRuleSpecific($old)}
 if($dir){

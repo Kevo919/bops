@@ -10,8 +10,8 @@
 // Usage: node --conditions=react-server scripts/test-pc-task-runner.mjs
 //        (--conditions=react-server is needed: the server modules import "server-only")
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -39,9 +39,12 @@ Object.assign(process.env, PLANTED, { HOME: home, USERPROFILE: home, PATH: `${bi
 delete process.env.OPENAI_EXECUTOR_API_KEY;
 
 // The fake Claude Code: logs its args, cwd and environment to $HOME/fake-claude.json, then answers by the prompt's MODE.
-const fake = join(bin, process.platform === "win32" ? "claude.exe" : "claude");
+const windows = process.platform === "win32";
+const program = (name) => join(bin, windows ? `${name}.exe` : name);
+const fake = program("claude");
+const fakeScript = windows ? join(bin, "claude.cjs") : fake;
 writeFileSync(
-  fake,
+  fakeScript,
   `#!${process.execPath}
 const fs = require("node:fs"), path = require("node:path");
 if (process.argv[2] === "--help") {
@@ -94,7 +97,23 @@ process.stdin.on("end", () => {
 });
 `,
 );
-chmodSync(fake, 0o755);
+if (windows) {
+  // Windows starts programs, not scripts: a small real one that runs the script with the same words, input and output.
+  const source = `using System; using System.Diagnostics;
+class P { static int Main() {
+  string c = Environment.CommandLine; int i = c.StartsWith("\"") ? c.IndexOf('"', 1) + 1 : c.IndexOf(' '); if (i < 0) i = c.Length;
+  var s = new ProcessStartInfo(@"${process.execPath}", "\"" + @"${fakeScript}" + "\"" + c.Substring(i)); s.UseShellExecute = false;
+  var p = Process.Start(s); p.WaitForExit(); return p.ExitCode; } }`;
+  writeFileSync(join(bin, "claude.cs"), source);
+  execFileSync(join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -Path $env:FAKE_CS -OutputAssembly $env:FAKE_EXE -OutputType ConsoleApplication"], { env: { ...process.env, FAKE_CS: join(bin, "claude.cs"), FAKE_EXE: fake }, stdio: "inherit" });
+} else chmodSync(fake, 0o755);
+/** Another copy of it, under its own name. */
+const fakeCopy = (name) => {
+  const to = program(name);
+  copyFileSync(fake, to);
+  if (!windows) chmodSync(to, 0o755);
+  return to;
+};
 
 // Server modules load as they are, with only what reaches outside this test stubbed.
 const fakeState = { shared: false, sessions: new Map() };
@@ -267,23 +286,17 @@ await test("argument and permission flags: exact argv, no setting files, only Bo
 
 await test("an older Claude Code without those flags isn't run", async () => {
   assert.equal(runner.claudeSupportsTasks(fake, { ...runtime.env }), true);
-  const old = join(bin, "old-claude");
-  writeFileSync(old, readFileSync(fake, "utf8"));
-  chmodSync(old, 0o755);
+  const old = fakeCopy("old-claude");
   assert.equal(runner.claudeSupportsTasks(old, { ...runtime.env, FAKE_OLD_CLAUDE: "1" }), false);
   assert.equal(runner.claudeSupportsTasks(join(bin, "none"), runtime.env), false);
   assert.match(runner.PC_WORDS.update, /Update it \(run claude update\)/);
   // Flags that merely contain the needed names prove nothing: each must be its own word in the help.
-  const lookalike = join(bin, "lookalike-claude");
-  writeFileSync(lookalike, readFileSync(fake, "utf8"));
-  chmodSync(lookalike, 0o755);
+  const lookalike = fakeCopy("lookalike-claude");
   assert.equal(runner.claudeSupportsTasks(lookalike, { ...runtime.env, FAKE_PREFIX_CLAUDE: "1" }), false, "a lookalike flag name isn't the flag");
 });
 
 await test("a Claude Code older than the version its flags were checked against isn't run", async () => {
-  const oldv = join(bin, "oldv-claude");
-  writeFileSync(oldv, readFileSync(fake, "utf8"));
-  chmodSync(oldv, 0o755);
+  const oldv = fakeCopy("oldv-claude");
   assert.equal(runner.claudeSupportsTasks(oldv, { ...runtime.env, FAKE_OLD_VERSION: "1" }), false, "2.0.1 is under the 2.1.318 floor");
 });
 

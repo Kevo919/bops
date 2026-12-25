@@ -16,7 +16,8 @@ const [at, of] = (arg("shard") ?? "1/1").split("/").map(Number);
 const limit = Number(arg("minutes") ?? 6) * 60_000;
 const TAIL = 40;
 
-const named = new Set([...readFileSync(join(root, ".github/workflows/fork-ci.yml"), "utf8").matchAll(/scripts\/(test-[\w-]+\.mjs)/g)].map((m) => m[1]));
+const ci = readFileSync(join(root, ".github/workflows/fork-ci.yml"), "utf8");
+const named = new Set([...ci.matchAll(/scripts\/(test-[\w-]+\.mjs)/g)].map((m) => m[1]));
 const all = readdirSync(join(root, "scripts")).filter((f) => /^test-.*\.mjs$/.test(f)).sort();
 const suites = (only.length ? all.filter((f) => only.some((o) => basename(f, ".mjs") === o || f === o)) : all.filter((f) => process.argv.includes("--all") || !named.has(f))).filter((_, i) => i % of === at - 1);
 if (process.argv.includes("--list")) {
@@ -26,7 +27,7 @@ if (process.argv.includes("--list")) {
 
 /** Whether a suite's own header asks for --conditions=react-server ("Usage: node --conditions=react-server …"), not one that says it's not to have it. */
 const SERVER_SIDE = new Set(["test-windows-ssh.mjs"]); // (Its header doesn't say.)
-const serverSide = (file, head) => SERVER_SIDE.has(file) || /\bnode (?:--?[\w=-]+ )*--conditions=react-server\b/.test(head);
+const serverSide = (file, head) => SERVER_SIDE.has(file) || ci.includes(`--conditions=react-server scripts/${file}`) || /\bnode (?:--?[\w=-]+ )*--conditions=react-server\b/.test(head);
 
 function run(file) {
   const path = join(root, "scripts", file);
