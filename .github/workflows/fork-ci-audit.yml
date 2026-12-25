@@ -1,9 +1,9 @@
-# Every scripts/test-*.mjs that Fork CI doesn't name (scripts/run-other-suites.mjs), daily, on demand and on the branch
-# where the next version is put together, so failures can't hide. A suite that's green here moves into fork-ci.yml.
+# Every scripts/test-*.mjs that Fork CI doesn't name (scripts/run-other-suites.mjs), daily, on demand, on the working branch
+# and where the next version is put together, so failures can't hide. A suite that's green here moves into fork-ci.yml.
 name: Fork CI audit
 on:
   push:
-    branches: ["claude/next", "claude/original-baseline"]
+    branches: ["windows-port", "claude/next"]
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch: {}

@@ -66,21 +66,22 @@ function Take-Picture([string]$Name) {
     } finally { $g.Dispose(); $image.Dispose() }
 }
 
-# The words on the window as a screen reader hears them (asking once turns them on in the app).
+# The words on the app's own page as a screen reader hears them (its window's menu and buttons don't count).
 function Read-Words([IntPtr]$Window) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($Window)
     $words = @()
-    for ($i = 0; $i -lt 10 -and $words.Count -lt 5; $i++) {
+    $frame = @('Bops', 'File', 'Edit', 'View', 'Window', 'Help', 'Minimize', 'Maximize', 'Restore', 'Close', 'System', 'Application')
+    for ($i = 0; $i -lt 15 -and $words.Count -lt 5; $i++) {
         if ($i) { Start-Sleep -Seconds 2 }
         $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $words = @($all | ForEach-Object { try { $_.Current.Name } catch { } } | Where-Object { $_ -and $_.Trim() } | Select-Object -Unique)
+        $words = @($all | ForEach-Object { try { $_.Current.Name } catch { } } | Where-Object { $_ -and $_.Trim() -and $frame -notcontains $_.Trim() } | Select-Object -Unique)
     }
     return $words
 }
 
 function Open-AndLook([string]$Step, [string]$Picture) {
-    $app = Start-Process -FilePath $exe -PassThru
+    $app = Start-Process -FilePath $exe -ArgumentList '--force-renderer-accessibility' -PassThru
     try {
         $build = (Get-Content -LiteralPath (Join-Path $RepoRoot '.next\BUILD_ID') -Raw).Trim()
         $began = Get-Date
@@ -99,7 +100,7 @@ function Open-AndLook([string]$Step, [string]$Picture) {
         Start-Sleep -Seconds 12
         $colors = Take-Picture $Picture
         $words = @(if ($titled) { Read-Words $titled.MainWindowHandle })
-        Check "$Step`: its window says something" ($words.Count -ge 5) "$($words.Count) different texts"
+        Check "$Step`: its page says something" ($words.Count -ge 5) "$($words.Count) different texts"
         Write-Host ("      It says: " + (($words | Select-Object -First 40 | ForEach-Object { $_.Substring(0, [Math]::Min(90, $_.Length)) }) -join ' | '))
         Check "$Step`: the screen isn't blank" ($colors -gt 12) "$colors colors"
     } finally {
