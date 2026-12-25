@@ -245,6 +245,11 @@ list = { ...list, seats: seatsOf({ plan: "pro_bops", limit: 2, used: 4, can_add:
 assert.deepEqual((await get()).body.seats, { plan: "pro_bops", canAdd: false, limit: 2, used: 4, upgrade: "max", caps: { pro_bops: 2, max_bops: 5 } });
 list = { ...list, seats: seatsOf({ plan: "free_bops", limit: 0, can_add: false, upgrade_tier: "pro_bops", caps: undefined }) };
 assert.deepEqual((await get()).body.seats, { plan: "free_bops", canAdd: false, limit: 0, used: 4, upgrade: "plan", caps: { pro_bops: 2, max_bops: 5 } });
+// Free with people included (5 for everyone, for now): orgo-web's numbers as sent, and no plan to buy (upgrade_tier null).
+list = { ...list, seats: seatsOf({ plan: "free_bops", plan_name: "Free", basis: "none", limit: 5, used: 2, can_add: true, upgrade_tier: null }) };
+assert.deepEqual((await get()).body.seats, { plan: "free_bops", canAdd: true, limit: 5, used: 2, upgrade: null, caps: { pro_bops: 2, max_bops: 5 } });
+list = { ...list, seats: seatsOf({ plan: "free_bops", plan_name: "Free", basis: "none", limit: 5, used: 5, can_add: false, upgrade_tier: null }) };
+assert.deepEqual((await get()).body.seats, { plan: "free_bops", canAdd: false, limit: 5, used: 5, upgrade: null, caps: { pro_bops: 2, max_bops: 5 } });
 // Billed by use: the seats are the Orgo plan's, said as plan "usage"; nothing to upgrade to in the app.
 list = { ...list, seats: seatsOf({ plan: "usage", plan_name: "Orgo Starter", basis: "orgo_plan", limit: 1, used: 1, can_add: false, upgrade_tier: "pro_bops" }) };
 assert.deepEqual((await get()).body.seats, { plan: "usage", canAdd: false, limit: 1, used: 1, upgrade: null, caps: { pro_bops: 2, max_bops: 5 } });
@@ -1571,6 +1576,21 @@ assert.deepEqual(words("max_bops", 5, 5, 4, 1), { text: "Max includes up to 5 pe
 assert.deepEqual(words("max_bops", 5, 5, 5, 0), { text: "Max includes up to 5 people, and you have 5. Remove someone to add someone else.", upgrade: null });
 assert.deepEqual(words("max_bops", 5, 6, 6, 0), { text: "Max includes up to 5 people, and you have 6 from before. They keep access, but to add someone, remove people first.", upgrade: null });
 assert.equal(words("max_bops", null, 40, 40, 0), null, "no limit");
+// Free with people included: decided by the numbers, never the name; room until the limit, then make room (nothing to buy).
+assert.equal(words("free_bops", 5, 0, 0, 0), null, "Free with room: the form");
+assert.equal(words("free_bops", 5, 2, 1, 1), null);
+assert.equal(words("free_bops", 5, 4, 4, 0), null);
+assert.deepEqual(words("free_bops", 5, 5, 5, 0), { text: "Bops includes 5 people, and you have 5. Remove someone to add someone else.", upgrade: null });
+assert.deepEqual(words("free_bops", 5, 5, 3, 2), { text: "Bops includes 5 people, and you have 5. Remove someone or cancel an invite to add someone else.", upgrade: null });
+assert.deepEqual(words("free_bops", 5, 7, 7, 0), { text: "Bops includes 5 people, and you have 7 from before. They keep access, but to add someone, remove people first.", upgrade: null });
+assert.deepEqual(words("free_bops", 1, 1, 1, 0), { text: "Bops includes 1 person, and you have 1. Remove someone to add someone else.", upgrade: null });
+assert.equal(words("free_bops", null, 40, 40, 0), null, "no limit (staff)");
+// Pro with no plan to buy (orgo-web offers no upgrade): make room, never upgrade to Max.
+assert.deepEqual(P.peopleShort({ plan: "pro_bops", limit: 5, used: 5, caps, upgrade: null }, { withAccess: 4, invited: 1 }), { text: "Bops includes 5 people, and you have 5. Remove someone or cancel an invite to add someone else.", upgrade: null });
+assert.deepEqual(P.peopleShort({ plan: "pro_bops", limit: 5, used: 6, caps, upgrade: null }, { withAccess: 6, invited: 0 }), { text: "Bops includes 5 people, and you have 6 from before. They keep access, but to add someone, remove people first.", upgrade: null });
+assert.deepEqual(P.peopleShort({ plan: "pro_bops", limit: 2, used: 2, caps, upgrade: "max" }, { withAccess: 2, invited: 0 }), { text: "Pro includes 2 people, and you have 2. Max includes up to 5.", upgrade: "max" }, "an upgrade offered: still Max");
+assert.equal(P.peopleAside({ plan: "free_bops", limit: 5, used: 2, caps }), "2 of 5 people", "Free's counter too");
+assert.equal(P.peopleAside({ plan: "free_bops", limit: 5, used: 5, caps }), "5 of 5 people");
 assert.equal(P.peopleAside({ plan: "pro_bops", limit: 2, used: 1, caps }), "1 of 2 people");
 assert.equal(P.peopleAside({ plan: "max_bops", limit: null, used: 9, caps }), null);
 assert.deepEqual(
@@ -1591,11 +1611,12 @@ assert.deepEqual(
 for (const v of Object.values(M.WORDS)) noDashes(typeof v === "function" ? v("alex@example.com") : v);
 for (const v of [...Object.values(M.ROLE_LINES), ...Object.values(M.ROLE_NAMES), ...Object.values(M.ADMIN_WORDS)]) noDashes(typeof v === "function" ? v("Alex") : v);
 for (const v of Object.values(M.ADMIN_WORDS)) assert.ok(!/orbit/i.test(typeof v === "function" ? v("Alex") : v), "never Orbit");
-for (const plan of ["free_bops", "pro_bops", "max_bops"])
+for (const [plan, limit] of [["free_bops", 0], ["free_bops", 5], ["pro_bops", caps.pro_bops], ["max_bops", caps.max_bops]])
   for (let used = 0; used <= 7; used++)
     for (let invited = 0; invited <= used; invited++) {
-      const w = words(plan, plan === "free_bops" ? 0 : caps[plan], used, used - invited, invited);
+      const w = words(plan, limit, used, used - invited, invited);
       if (w) for (const t of [w.text, w.note ?? ""]) noDashes(t);
+      if (w && plan === "free_bops" && limit) assert.ok(!/Pro|Max|upgrade/i.test(w.text), `Free with people names no plan to buy: ${w.text}`);
     }
 for (const card of P.PLAN_CARDS) for (const line of card.lines) noDashes(line.text);
 for (const e of said) noDashes(e);
@@ -1750,6 +1771,147 @@ console.log("ok - bot access: forgotten at the Mac's look too, whether or not th
   list = { members: MEMBERS, invites: INVITES, seats: seatsOf() };
 }
 console.log("ok - bot access: only for the membership it was set in, so someone removed and back never finds their old bots");
+
+{
+  // Keys (MEMBER_KEYS_ROUTE): orgo-web keeps it per member, the sheet reads it back (bopsKeys), an Admin's always on.
+  const O = await import(`${rootUrl}/lib/server/orgo.ts`);
+  const MEMBERS_PATH = `/api/workspaces/${WS}/members`;
+  const PATCH_MEMBERS = `PATCH ${MEMBERS_PATH}`;
+  replies = usual();
+  assert.deepEqual(O.MEMBER_KEYS_ROUTE, { method: "PATCH", path: "/api/workspaces/{projectId}/members", field: "bopsKeys" }, "the route in one place");
+  list = { members: MEMBERS.map((m) => (m.id === "u-jamie" ? { ...m, bopsKeys: true } : m)), invites: INVITES, seats: seatsOf() };
+  r = await get();
+  const keysOf = (id) => r.body.people.find((p) => p.id === id).keys;
+  assert.deepEqual([keysOf("u-jamie"), keysOf("u-sam"), keysOf("u-guest")], [true, true, undefined], "orgo-web's word; an Admin's always on; none said, none");
+  assert.equal(r.body.keysScope, "not_yet", "Bops Cloud without Keys yet: the sheet says so");
+  list = { members: MEMBERS, invites: INVITES, seats: seatsOf() };
+  // Given, then taken away: orgo-web is asked, with the owner's key, {memberId, bopsKeys} alone.
+  replies[PATCH_MEMBERS] = (c) => json(200, { success: true, bopsKeys: c.body.bopsKeys });
+  n = calls.length;
+  r = await route("PATCH", { memberId: "u-jamie", keys: true });
+  assert.deepEqual(r, { status: 200, body: { ok: true } });
+  r = await route("PATCH", { memberId: "u-jamie", keys: false });
+  assert.deepEqual(r, { status: 200, body: { ok: true } });
+  assert.deepEqual(
+    calls.slice(n).filter((c) => c.method === "PATCH").map((c) => [c.path, c.body, c.auth]),
+    [
+      [MEMBERS_PATH, { memberId: "u-jamie", bopsKeys: true }, `Bearer ${KEY}`],
+      [MEMBERS_PATH, { memberId: "u-jamie", bopsKeys: false }, `Bearer ${KEY}`],
+    ],
+  );
+  // Never sent: an Admin's (always on), a guest given it, the owner, someone not there, or with a role or bots beside it.
+  n = calls.length;
+  for (const [body, status, code] of [
+    [{ memberId: "u-sam", keys: false }, 409, "ADMIN_HAS_ALL"],
+    [{ memberId: "u-guest", keys: true }, 409, "KEYS_GUEST"],
+    [{ memberId: "u-owner", keys: true }, 400, "SELF"],
+    [{ memberId: "u-nobody", keys: true }, 404, "GONE"],
+    [{ memberId: "u-jamie", keys: true, role: "admin" }, 400, "BAD_REQUEST"],
+    [{ memberId: "u-jamie", keys: true, access: { others: "read", bots: {} } }, 400, "BAD_REQUEST"],
+    [{ memberId: "u-jamie", keys: "yes" }, 400, "BAD_REQUEST"],
+  ]) {
+    r = await route("PATCH", body);
+    assert.deepEqual([r.status, r.body.code], [status, code], JSON.stringify(body));
+  }
+  assert.equal(calls.slice(n).filter((c) => c.method === "PATCH").length, 0, "orgo-web never asked");
+  // orgo-web turns it down: said in the app's words, and nothing changes.
+  for (const [reply, status, code, error] of [
+    [() => json(503, { error: "Database unavailable", code: "KEYS_UNAVAILABLE" }), 503, "KEYS_NOT_READY", M.KEYS_WORDS.notReady],
+    [() => json(400, { error: "role is required" }), 503, "KEYS_NOT_READY", M.KEYS_WORDS.notReady],
+    [() => json(200, { success: true }), 503, "KEYS_NOT_READY", M.KEYS_WORDS.notReady],
+    [() => json(409, { error: "Not a Bops workspace", code: "KEYS_BOPS_ONLY" }), 409, "KEYS_BOPS_ONLY", M.KEYS_WORDS.bopsOnly],
+    [() => json(409, { error: "Guests can't", code: "KEYS_GUEST" }), 409, "KEYS_GUEST", M.KEYS_WORDS.guest],
+    [() => json(409, { error: "Admins always", code: "admin_always" }), 409, "ADMIN_HAS_ALL", M.KEYS_WORDS.admin],
+    [() => json(400, { error: "Owner always", code: "owner_always" }), 400, "SELF", M.KEYS_WORDS.owner],
+    [() => json(403, { error: "Only owners and admins" }), 403, "NOT_OWNER", M.WORDS.notOwner],
+    [() => json(404, { error: "Member not found" }), 404, "GONE", M.WORDS.gone],
+    [() => json(200, { success: true, bopsKeys: false }), 502, "KEYS_UNCHANGED", M.KEYS_WORDS.unchanged],
+    [offline, 502, "KEYS_UNCHANGED", M.KEYS_WORDS.unreachable],
+  ]) {
+    replies[PATCH_MEMBERS] = reply;
+    r = await route("PATCH", { memberId: "u-jamie", keys: true });
+    assert.deepEqual([r.status, r.body.code, r.body.error], [status, code, error]);
+  }
+  for (const w of Object.values(M.KEYS_WORDS)) noDashes(w);
+  replies = usual();
+}
+console.log("ok - Keys: given and taken away in orgo-web alone, never an Admin's, the owner's or a guest's; each refusal in the app's words");
+
+{
+  // "Same as owner" (MEMBER_CO_OWNER_ROUTE): orgo-web keeps it on an Admin, only the owner sets it, on the owner's own sheet.
+  const O = await import(`${rootUrl}/lib/server/orgo.ts`);
+  const MEMBERS_PATH = `/api/workspaces/${WS}/members`;
+  const PATCH_MEMBERS = `PATCH ${MEMBERS_PATH}`;
+  replies = usual();
+  assert.deepEqual(O.MEMBER_CO_OWNER_ROUTE, { method: "PATCH", path: "/api/workspaces/{projectId}/members", field: "coOwner" }, "the route in one place");
+  const coOf = (id) => r.body.people.find((p) => p.id === id).coOwner;
+  // An orgo-web from before it: nobody is one, and no switch is offered.
+  r = await get();
+  assert.deepEqual([r.body.people.some((p) => "coOwner" in p), r.body.coOwners], [false, undefined]);
+  // One that keeps it: an Admin alone is one, and only a real yes.
+  list = { members: MEMBERS.map((m) => (m.id === "u-sam" || m.id === "u-jamie" ? { ...m, coOwner: true } : m)), invites: INVITES, seats: seatsOf(), can: { managePeople: true, ownerPowers: true } };
+  r = await get();
+  assert.deepEqual([coOf("u-sam"), coOf("u-jamie"), coOf("u-guest"), r.body.coOwners], [true, undefined, undefined, true]);
+  list = { ...list, members: MEMBERS.map((m) => (m.id === "u-sam" ? { ...m, coOwner: "yes" } : m)) };
+  r = await get();
+  assert.equal(coOf("u-sam"), undefined);
+  // On, then off: orgo-web is asked with {memberId, coOwner} alone.
+  replies[PATCH_MEMBERS] = (c) => json(200, { success: true, coOwner: c.body.coOwner });
+  n = calls.length;
+  for (const on of [true, false]) assert.deepEqual(await route("PATCH", { memberId: "u-sam", coOwner: on }), { status: 200, body: { ok: true } });
+  assert.deepEqual(
+    calls.slice(n).filter((c) => c.method === "PATCH").map((c) => [c.path, c.body]),
+    [
+      [MEMBERS_PATH, { memberId: "u-sam", coOwner: true }],
+      [MEMBERS_PATH, { memberId: "u-sam", coOwner: false }],
+    ],
+  );
+  // Never sent: a Member, the owner, someone not there, or with anything beside it.
+  n = calls.length;
+  for (const [body, status, code] of [
+    [{ memberId: "u-jamie", coOwner: true }, 409, "CO_OWNER_NEEDS_ADMIN"],
+    [{ memberId: "u-owner", coOwner: true }, 400, "SELF"],
+    [{ memberId: "u-nobody", coOwner: true }, 404, "GONE"],
+    [{ memberId: "u-sam", coOwner: true, role: "admin" }, 400, "BAD_REQUEST"],
+    [{ memberId: "u-sam", coOwner: true, keys: true }, 400, "BAD_REQUEST"],
+    [{ memberId: "u-sam", coOwner: "yes" }, 400, "BAD_REQUEST"],
+    [{ invite: "pat@example.com", coOwner: true }, 400, "BAD_REQUEST"],
+  ]) {
+    r = await route("PATCH", body);
+    assert.deepEqual([r.status, r.body.code], [status, code], JSON.stringify(body));
+  }
+  assert.equal(calls.slice(n).filter((c) => c.method === "PATCH").length, 0, "orgo-web never asked");
+  const W = M.CO_OWNER_WORDS;
+  for (const [reply, status, code, error] of [
+    // An orgo-web that takes it only from the owner signed in there, never from a key: where to change it, in plain words.
+    [() => json(403, { error: "Choose co-owners on Orgo while signed in.", code: "SESSION_REQUIRED" }), 409, "SESSION_REQUIRED", W.session],
+    [() => json(403, { error: "Only the owner", code: "OWNER_ONLY" }), 403, "NOT_OWNER", W.ownerOnly],
+    [() => json(409, { error: "Admin first", code: "CO_OWNER_NEEDS_ADMIN" }), 409, "CO_OWNER_NEEDS_ADMIN", W.needsAdmin],
+    [() => json(409, { error: "Guests can't", code: "CO_OWNER_GUEST" }), 409, "CO_OWNER_GUEST", W.guest],
+    [() => json(503, { error: "Later", code: "CO_OWNER_UNAVAILABLE" }), 503, "CO_OWNER_NOT_READY", W.notReady],
+    [() => json(400, { error: "role is required" }), 503, "CO_OWNER_NOT_READY", W.notReady],
+    [() => json(200, { success: true }), 503, "CO_OWNER_NOT_READY", W.notReady],
+    [() => json(200, { success: true, coOwner: false }), 502, "CO_OWNER_UNCHANGED", W.unchanged],
+    [() => json(404, { error: "Member not found" }), 404, "GONE", M.WORDS.gone],
+    [offline, 502, "CO_OWNER_UNCHANGED", W.unreachable],
+  ]) {
+    replies[PATCH_MEMBERS] = reply;
+    r = await route("PATCH", { memberId: "u-sam", coOwner: true });
+    assert.deepEqual([r.status, r.body.code, r.body.error], [status, code, error]);
+  }
+  // Made a Member by someone who isn't the owner: orgo-web's refusal, said plainly.
+  replies[PATCH_MEMBERS] = () => json(403, { error: "Only the owner can change a co-owner.", code: "OWNER_ONLY" });
+  r = await route("PATCH", { memberId: "u-sam", role: "viewer" });
+  assert.deepEqual([r.status, r.body.code, r.body.error], [403, "OWNER_ONLY", W.lowering]);
+  // The same code for someone who may not manage people at all: never said as a co-owner's.
+  replies[PATCH_MEMBERS] = () => json(403, { error: "Only the owner or an admin can do this.", code: "OWNER_ONLY" });
+  r = await route("PATCH", { memberId: "u-sam", role: "viewer" });
+  assert.deepEqual([r.status, r.body.code, r.body.error], [403, "NOT_OWNER", M.WORDS.notOwner]);
+  for (const w of Object.values(W)) noDashes(w);
+  list = { members: MEMBERS, invites: INVITES, seats: seatsOf() };
+  replies = usual();
+}
+console.log("ok - Same as owner: on and off for an Admin in orgo-web alone, by the owner alone; each refusal in the app's words, the one that wants them signed in on orgo.ai too");
 
 process.chdir(tmpdir());
 try {

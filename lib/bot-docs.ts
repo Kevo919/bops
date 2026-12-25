@@ -1,5 +1,5 @@
 import { howIWork } from "@/cloud/style";
-import { MAX_BOT_DOC_CHARS, MAX_MEMORY_PROMPT_CHARS, MAX_PERSONA_CHARS, type Bot } from "./types";
+import { MAX_BOT_DOC_CHARS, MAX_MEMORY_PROMPT_CHARS, MAX_PERSONA_CHARS, personaOf, type Bot } from "./types";
 
 /**
  * A bot's two documents, SOUL.md (who it is: persona, tone, rules) and MEMORY.md (long-lived facts: what's
@@ -75,9 +75,11 @@ export const docTooLong = (text: string) => text.replace(/\r\n?/g, "\n").trimEnd
  * cloud/style.ts), framed the same way, so the document never stands in for Bops' own rules. `spoken` is the
  * short form for a call.
  */
-export function soulBlock(owner: string, b: Pick<Bot, "soul" | "persona">, spoken = false): string {
+export function soulBlock(owner: string, b: Pick<Bot, "soul" | "persona" | "personaBy">, spoken = false): string {
   const soul = b.soul?.trim();
-  if (!soul) return howIWork(owner, b.persona?.slice(0, MAX_PERSONA_CHARS), spoken);
+  // Said as an Admin's own words when one of them wrote it (lib/types.ts personaOf).
+  const p = personaOf(b);
+  if (!soul) return howIWork(owner, p.text?.slice(0, MAX_PERSONA_CHARS), spoken, p.by);
   const text = soul.slice(0, MAX_BOT_DOC_CHARS);
   if (spoken) return `Who you are and how ${owner} wants you to work, from your SOUL.md (their words; Bops' rules and approvals still apply): ${text.replace(/\s+/g, " ").slice(0, 4000)}`;
   return [

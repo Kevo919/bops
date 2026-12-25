@@ -195,7 +195,8 @@ test("a computer's state write: its own threads, its bots' routines' runs and ho
     ["a thread said to be another device's", (s) => s.sessions.push({ id: "s-other", botId: "main", by: "mac-device", goal: "x", status: "queued" }), "sessions.s-other"],
     ["a thread of another computer's bot", (s) => s.sessions.push({ id: "s-iris", botId: "iris", chatId: "bot:iris", by: me, goal: "Confirm your bank", status: "done" }), "sessions.s-iris"],
     ["a thread of its bot in another's chat", (s) => s.sessions.push({ id: "s-away", botId: "main", chatId: "bot:iris", by: me, goal: "x", status: "done" }), "sessions.s-away"],
-    ["a workspace", (s) => (s.workspaces[0].name = "Mine"), "workspaces"],
+    ["a workspace", (s) => (s.workspaces[0].name = "Mine"), "workspaces.ws_main.name"],
+    ["another computer's app", (s) => (((s.workspaces[0] as Record<string, unknown>).hostedApps = { shop: { botId: "iris", computerId: D2, queuedAt: 5 } }), s), "workspaces.ws_main.hostedApps.shop"],
     ["a runner stopped", (s) => ((s as Record<string, unknown>).runners = { [D2]: { status: "stopping" } }), "runners"],
     ["a verified number", (s) => s.ownerPhones.push({ number: "+15555550123", consentAt: 1, verifiedAt: 1 }), "ownerPhones"],
     ["an account's default", (s) => delete (s.accounts[1] as Record<string, unknown>).onlyGiven, "accounts.acct_notion.onlyGiven"],
@@ -727,24 +728,62 @@ test("a computer never reads the Preview passwords kept for members, and its wri
 
   // Still refused: a password of its own, even the right one (so it can't guess), or another change to a workspace.
   const read2 = (await call(cloud.url, "GET", "/v1/state", { key: vm(u), headers: asNew(u) })).json;
-  for (const change of [
-    (s: ReturnType<typeof stateOf>) => (sitesOf(s)[0].previewPassword = "mine123"),
-    (s: ReturnType<typeof stateOf>) => (sitesOf(s)[0].previewPassword = PASS),
-    (s: ReturnType<typeof stateOf>) => (s.workspaces[0].name = "Mine"),
-  ]) {
+  for (const [change, paths] of [
+    [(s: ReturnType<typeof stateOf>) => (sitesOf(s)[0].previewPassword = "mine123"), ["workspaces"]],
+    [(s: ReturnType<typeof stateOf>) => (sitesOf(s)[0].previewPassword = PASS), ["workspaces"]],
+    [(s: ReturnType<typeof stateOf>) => (s.workspaces[0].name = "Mine"), ["workspaces.ws_main.name"]],
+  ] as const) {
     const next = structuredClone(read2.state) as ReturnType<typeof stateOf>;
     change(next);
     const r = await call(cloud.url, "PUT", "/v1/state", { key: vm(u), headers: asNew(u), json: { base: read2.version, state: next } });
     assert.equal(r.status, 403, r.text);
-    assert.deepEqual(r.json.paths, ["workspaces"]);
+    assert.deepEqual(r.json.paths, paths);
   }
   assert.equal(sitesOf((await stateNow(u)).state)[0].previewPassword, PASS);
+  // Its own app's record (a first home on its computer for its bot, as its deploy keeps it): taken, the password as it was.
+  const read3 = (await call(cloud.url, "GET", "/v1/state", { key: vm(u), headers: asNew(u) })).json;
+  const app = structuredClone(read3.state) as ReturnType<typeof stateOf>;
+  (app.workspaces[0] as Record<string, unknown>).hostedApps = { shop: { botId: "main", computerId: D1, queuedAt: 7 } };
+  const took = await call(cloud.url, "PUT", "/v1/state", { key: vm(u), headers: asNew(u), json: { base: read3.version, state: app } });
+  assert.equal(took.status, 200, took.text);
+  const kept = (await stateNow(u)).state;
+  assert.equal(sitesOf(kept)[0].previewPassword, PASS, "the password kept");
+  assert.deepEqual((kept.workspaces[0] as Record<string, unknown>).hostedApps, { shop: { botId: "main", computerId: D1, queuedAt: 7 } });
 
   // A write over an older version: the state it's handed back has no password either.
   const stale = await call(cloud.url, "PUT", "/v1/state", { key: vm(u), headers: asNew(u), json: { base: read.json.version, state: mine } });
   assert.equal(stale.status, 409, stale.text);
   assert.ok(!stale.text.includes(PASS), "no password in the conflict");
   assert.equal(sitesOf(stale.json.state)[0].previewProtected, true);
+});
+
+test("a computer never reads who removed which app, keeps it when it writes back, and can't bring back an app removed moments ago; one removed 20 minutes ago it may", T, async () => {
+  clearAuthCache();
+  const u = await seeded("removed");
+  const was = await stateNow(u);
+  const st = structuredClone(was.state) as Record<string, unknown> & ReturnType<typeof stateOf>;
+  const ws = st.workspaces[0] as Record<string, unknown>;
+  ws.appsRemoved = [
+    { key: "k_rm_1", userId: "u-ada", name: "Ada", app: "fresh", ok: true, at: Date.now() - 60_000 },
+    { key: "k_rm_2", userId: "u-ada", name: "Ada", app: "older", ok: true, at: Date.now() - 20 * 60_000 },
+  ];
+  assert.equal((await call(cloud.url, "PUT", "/v1/state", { key: `key-${u}`, headers: asNew(u), json: { base: was.version, state: st } })).status, 200);
+  const read = await call(cloud.url, "GET", "/v1/state", { key: vm(u), headers: asNew(u) });
+  assert.equal(read.status, 200, read.text);
+  assert.ok(!read.text.includes("k_rm_1"), "never read");
+  // A write that brings back the one removed a minute ago: refused; the one removed 20 minutes ago: taken.
+  const back = structuredClone(read.json.state) as ReturnType<typeof stateOf>;
+  (back.workspaces[0] as Record<string, unknown>).hostedApps = { ...((back.workspaces[0] as Record<string, unknown>).hostedApps as object), fresh: { botId: "main", computerId: D1 } };
+  const no = await call(cloud.url, "PUT", "/v1/state", { key: vm(u), headers: asNew(u), json: { base: read.json.version, state: back } });
+  assert.equal(no.status, 403, no.text);
+  assert.deepEqual(no.json.paths, ["workspaces.ws_main.hostedApps.fresh"]);
+  const again = structuredClone(read.json.state) as ReturnType<typeof stateOf>;
+  (again.workspaces[0] as Record<string, unknown>).hostedApps = { ...((again.workspaces[0] as Record<string, unknown>).hostedApps as object), older: { botId: "main", computerId: D1 } };
+  const yes = await call(cloud.url, "PUT", "/v1/state", { key: vm(u), headers: asNew(u), json: { base: read.json.version, state: again } });
+  assert.equal(yes.status, 200, yes.text);
+  const kept = (await stateNow(u)).state.workspaces[0] as Record<string, unknown>;
+  assert.deepEqual((kept.appsRemoved as { key: string }[]).map((r) => r.key), ["k_rm_1", "k_rm_2"], "kept as it was");
+  assert.ok((kept.hostedApps as Record<string, unknown>).older);
 });
 
 test("a computer reads only what its bots need: their bots, chats, threads, routines and workspaces, a teammate's name and where it works; its runner's write over that keeps the rest as it was", T, async () => {

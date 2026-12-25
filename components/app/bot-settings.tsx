@@ -157,7 +157,7 @@ export function BotSettingsPage({
             {wsName && <span className="truncate text-[11.5px] leading-4 text-[color:var(--ht-6b6b6b)]">{wsName}</span>}
           </span>
         </div>
-        <span className="px-2.5 pb-1.5 pt-2.5 text-[11px] uppercase leading-4 tracking-[0.02em] text-[color:var(--ht-9a9a97)] max-md:hidden">{W.group}</span>
+        <span className="px-2.5 pb-1.5 pt-2.5 text-[12px] font-semibold leading-4 text-[color:var(--ht-9a9a97)] max-md:hidden">{W.group}</span>
         {SETTINGS_SECTIONS.map((s) => (
           <button
             key={s}
@@ -191,7 +191,7 @@ export function BotSettingsPage({
         <div className="relative max-w-[900px] px-[34px] py-[22px] max-md:px-4 max-md:pt-14">
           <div className="mt-2 flex items-center gap-5 max-md:gap-3.5">
             <span className="grid size-[112px] shrink-0 place-items-center max-md:size-[72px] max-md:[&>*]:scale-75 rounded-full bg-white/75 shadow-[0_0_0_6px_var(--h-ffffff8c)]">
-              <Mascot botId={b.id} color={b.color} size={84} />
+              <Mascot botId={b.id} color={b.color} size={84} live life />
             </span>
             <div className="flex min-w-0 flex-col">
               <h1 ref={heading} tabIndex={-1} className="truncate text-[30px] font-bold leading-9 tracking-[-0.015em] outline-none max-md:text-[24px] max-md:leading-8">

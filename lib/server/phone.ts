@@ -754,8 +754,9 @@ async function textIn(b: Bot, line: Line, e: ApEvent, deliveryId: string, verdic
   const started = getState().sessions.filter((x) => x.chatId === chatId && x.createdAt >= mine.at && (!x.routineId || askedFor(x.id)));
   for (const t of started.filter((x) => !x.textBack)) patchSession(t.id, { textBack: { botId: b.id, to: from } });
   // The bot's answer, as it gave it in Bops: each message its own bubble, threaded where it was an
-  // inline reply, and a tapback as a tapback (never a filler text in its place).
-  const replies = getState().messages.filter((m) => m.chatId === chatId && m.role === "bot" && m.botId === b.id && m.at >= mine.at && turnsOwn(m, started));
+  // inline reply, and a tapback as a tapback (never a filler text in its place). Bops' own words about an
+  // app said in the chat meanwhile (Message.appNote: a publish that went, chat.ts deploy_app) stay in Bops.
+  const replies = getState().messages.filter((m) => m.chatId === chatId && m.role === "bot" && m.botId === b.id && m.at >= mine.at && !m.appNote && turnsOwn(m, started));
   const failed = (err: Error) =>
     addMessage({ chatId, role: "system", text: `Couldn't text this back to you: ${/regist/i.test(err.message) ? "texting from this number waits on carrier approval" : err.message}` });
   for (const r of replies) {
@@ -811,12 +812,14 @@ async function picsOf(urls: string[]) {
 /**
  * Texts that came in while Bops couldn't be reached (asleep, offline, a network change): AgentPhone
  * retries only after 5 and 30 minutes, so Bops also looks itself, every 2 minutes and at start, at each workspace number's latest messages. Only ones newer than the
- * number's assignment and not already handled; a late retry of the same text is then skipped.
+ * number's assignment and not already handled; a late retry of the same text is then skipped. Never a
+ * workspace whose texts Bops Cloud takes (Workspace.cloudDoes.texts): it catches those up itself.
  */
 export async function phoneCatchUp() {
   const found: string[] = [];
   if (!phoneOn()) return found;
   for (const w of getState().workspaces ?? []) {
+    if (w.cloudDoes?.texts) continue;
     const line = w.line;
     const main = line && getState().bots.find((b) => b.isMain && workspaceOf(b) === w.id);
     if (!line || !main) continue;

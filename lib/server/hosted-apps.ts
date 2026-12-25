@@ -4,8 +4,8 @@ import { createHash, randomInt } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { appsOpen } from "@/lib/apps-access";
-import { botChatId, live as isLive, routineSent, siteBotOf, siteOf, workBot, workspaceOf, type Session, type Workspace } from "@/lib/types";
-import { appCoders, appEnvOf, copyBotOf, DEV_PORT, DNS_TYPES, dnsNeeds, ENV_NAME, ENV_RESERVED, isCopyName, isSiteName, localAddress, localsOf, localWords, LOG_LINE, LOG_LINES, MAX_SITES, offersInOrder, PASS_COOKIE, REGISTRANT_FIELDS, subdomainTyped } from "@/lib/hosted-apps";
+import { botChatId, live as isLive, routineSent, siteBotOf, siteOf, workBot, workspaceOf, type Bot, type Session, type Workspace } from "@/lib/types";
+import { appCoders, appEnvOf, copyBotOf, DEV_PORT, DNS_TYPES, dnsNeeds, ENV_NAME, ENV_RESERVED, isCopyName, isSiteName, localAddress, localsOf, localWords, LOG_LINE, LOG_LINES, MAX_SITES, MEMBER_APPS, offersInOrder, PASS_COOKIE, REGISTRANT_FIELDS, subdomainTyped, cleanGithubMirror, keepsPoint } from "@/lib/hosted-apps";
 import { screenMap } from "@/lib/screens";
 import type {
   AddAppAnswer,
@@ -23,13 +23,16 @@ import type {
   AppDomainRemoved,
   AppDomainsAnswer,
   AppHosting,
+  AppKeyed,
   AppProjectBehind,
   AppRenewal,
   AppRestoreConfirm,
   AppSettingsAnswer,
+  AppsRoom,
   CloudflareApplied,
   CloudflareOptions,
   CloudflarePlan,
+  ComputerRoom,
   DeployState,
   DomainOffer,
   DomainSearchAnswer,
@@ -47,6 +50,7 @@ import type {
   LeftOver,
   PreviewSite,
   SiteDomain,
+  SiteSettings,
 } from "@/lib/hosted-apps";
 import {
   computerAsleepError,
@@ -68,6 +72,7 @@ import {
   type OrgoDomainOffer,
   type OrgoRecordInput,
   type OrgoZone,
+  type DeploySettings,
 } from "./orgo";
 import { loadOrgoKey, orgoOrigin } from "./orgo-auth";
 import {
@@ -89,13 +94,18 @@ import {
   type Wanted,
 } from "./cloudflare";
 import { onRunner, selfHosted } from "./persist";
+import { hostingChangeAllowed, hostingScope, type Blob } from "@/cloud/computer-scope";
 import { isLabelOf, labelGiven, newLabel } from "./app-labels";
+import { GITHUB_KEY, linkAndSay, MirrorError, mirrorPublish, mirrorPull } from "./github-mirror";
 import { appFolder, authorOf, byBots, changesTo, dropToken, ensureIngotCli, folderChanges, hasToken, ingot, INGOT_BIN, INGOT_MCP, IngotError, ingotWorkspace, isRepoName, msOf, NO_PROJECT, readyFolder, repoNameFor, stillOurs, SWAPPED, type IngotChange, type IngotChangeset, type IngotRepo } from "./ingot";
 import { addMessage, bot, flushState, getState, ownerName, sameState, session, update } from "./store";
 import { tailnetUp } from "./tailnet";
 import { closeForward, ForwardError, forwardOf, macPortBusy, openForward, type Carrier } from "./local-preview";
 import { SshError, sshTunnel } from "./computer-ssh";
 import { sharedOpen } from "./shared";
+import { sharePreviewPassword } from "./preview-password-share";
+import { APP_JOB_KINDS, PREVIEW_PASSWORD_ABC, PREVIEW_PASSWORD_LENGTH, type AppJob } from "@/cloud/protocol";
+import { holdApp, type AppLease } from "./app-lease";
 
 /**
  * Apps a workspace builds and runs on the web (lib/hosted-apps.ts). Each one is an Ingot repo in the
@@ -174,6 +184,13 @@ const g = globalThis as unknown as {
   bopsPasswordsSetting?: Map<string, Promise<boolean | undefined>>;
   /** Until when a link Orgo turned a password down for isn't asked again, by the same key (passwordNow). */
   bopsPasswordRefused?: Map<string, number>;
+  bopsPasswordsOffHere?: Map<string, number>;
+  /** The Preview deploys this Bops queued and watches until they go live, by "<computer>/<project>" (watchPreview). */
+  bopsPreviewWatches?: Map<string, { deploy: string; stop: () => void }>;
+  /** Tests: how often a watched Preview deploy is read, and for how long (watchPreview). */
+  bopsPreviewWatchMs?: { every?: number; for?: number };
+  /** Each computer's room for more apps as last read, by "<wsId>/<computerId>" (roomOn). */
+  bopsRooms?: Map<string, { at: number; room: Promise<AppsRoom | null> }>;
 };
 
 /** A changeset's id: the sha256 of its canonical JSON. */
@@ -196,6 +213,14 @@ export const computerOf = (botId: string) => {
  * computer it leaves, when no app of the workspace is on it anymore, has its token revoked (best effort).
  */
 function keepHosting(wsId: string, name: string, fn: (h: AppHosting | undefined) => AppHosting | undefined) {
+  // On a computer's runner, only what its computer may keep of an app (cloud/computer-scope.ts hostingChangeAllowed, as
+  // Bops Cloud and the owner's Mac judge its write): anything else is said now, before it's done, never kept here alone.
+  if (onRunner()) {
+    const was = hostingOf(wsId, name);
+    const now = fn(was);
+    if (!hostingChangeAllowed(wsId, was, now, hostingScope(getState() as unknown as Blob, process.env.BOPS_RUNNER_COMPUTER ?? ""), name))
+      throw new HostedAppError(notHere(name, was), 409);
+  }
   let left: string | undefined;
   let moved: AppHosting | undefined;
   update((s) => {
@@ -218,6 +243,53 @@ function keepHosting(wsId: string, name: string, fn: (h: AppHosting | undefined)
   if (moved) void previewLeft(wsId, name, moved).catch(() => {});
 }
 
+/**
+ * Why a computer's runner can't keep a change to an app's record (keepHosting): it lives on another computer, its
+ * computer is gone, or the change is one only the owner's Bops makes (a site added or taken out, where it publishes).
+ */
+function notHere(name: string, was: AppHosting | undefined): string {
+  const here = process.env.BOPS_RUNNER_COMPUTER?.toLowerCase();
+  if (was?.lost) return `${name}'s computer is gone, and this computer can't give it a new home itself, so nothing of it was changed`;
+  if (was && was.computerId.toLowerCase() !== here) return `${name} lives on another computer, not this one, so nothing of it was changed here`;
+  return `That change to ${name} is one this computer can't make itself, so nothing of it was changed`;
+}
+
+/**
+ * On a computer's runner, the apps it acts on (deploy_app, local_app) are the ones whose home is this computer, or a
+ * new one, which gets it here: another computer's (or one whose computer is gone) is said, and nothing of it is touched.
+ */
+function onThisComputer(wsId: string, name: string) {
+  if (!onRunner()) return;
+  const h = hostingOf(wsId, name);
+  if (h && (h.lost || h.computerId.toLowerCase() !== (process.env.BOPS_RUNNER_COMPUTER ?? "").toLowerCase())) throw new HostedAppError(notHere(name, h), 409);
+}
+
+/**
+ * Orgo turned a computer's own sign in away for a call about apps (403, by orgo-web's code), in plain words. orgo-web
+ * takes it only for Ingot repos of the workspaces its computer works for, on that computer alone: its deploys (the list,
+ * one project, a new one, a deploy), and from orgo-web's E8 on a project's port and build settings, a rollback, a
+ * project's removal, and pointing a bought domain of its own workspace at one of its apps or taking one off; its
+ * domains and their public URLs read. Never a project's variables, logs, or the workspace's bought domains list (its
+ * computer's own list says which it may use: domains.ofComputer owned_domains). Only ever on a computer's runner, which
+ * calls Orgo with its computer's own sign in (orgo.ts apiKey), never the owner's key.
+ */
+const FOR_COMPUTER: Record<string, string> = {
+  computer_key: "Orgo doesn't take this computer's own sign in for that",
+  computer_scope: "Orgo lets this computer deploy only apps of the workspaces it works for, from Ingot",
+  computer_domain_scope: "Orgo lets this computer point only its workspace's own domains at its apps",
+  INGOT_WORKSPACE_MISMATCH: "This app's code is in a workspace this computer doesn't work for, so Orgo won't deploy it here",
+  computer_scope_mismatch: "Orgo lets this computer work only on itself, and that's another computer",
+  workspace_scope_mismatch: "Orgo lets this computer work only in its own workspace",
+};
+export const OFF_FOR_COMPUTER = FOR_COMPUTER.computer_key;
+/** What a job a member asked of this computer says when Orgo doesn't take its computer's own sign in for it yet (an orgo-web before E8). */
+export const NOT_FOR_COMPUTER_YET = "Orgo doesn't let this computer do this yet.";
+/** orgo-web's code for a refusal of a computer's own sign in, in plain words (undefined: not one of those). */
+export const computerRefusalWords = (code: unknown): string | undefined => (typeof code === "string" && Object.hasOwn(FOR_COMPUTER, code) ? FOR_COMPUTER[code] : undefined);
+const computerRefused = (e: unknown): e is OrgoError => onRunner() && e instanceof OrgoError && e.status === 403 && computerRefusalWords(e.code) !== undefined;
+/** A read that answers null when Orgo can't say, but not when it turned this computer's own sign in away: that's said. */
+const orNull = <T,>(p: Promise<T>): Promise<T | null> => p.catch((e: unknown) => (e instanceof HostedAppError && e.extra?.code === "COMPUTER_KEY" ? Promise.reject(e) : null));
+
 /* ---------------- Work on one app, one at a time ---------------- */
 
 /**
@@ -239,7 +311,8 @@ const removing = (k: AppWork) => k === "remove" || k === "removeSite";
  * variables, waits for the one before it (each makes a site's deploy project when it has none, and two at
  * once would make two); a removal is refused while any of them is under way, and any of them while it's
  * being removed (a deploy sent as it goes would leave a site on the web that nothing here keeps). What's
- * under way is this Mac's, kept as the server runs.
+ * under way is this Mac's, kept as the server runs; and while it works, the app's lease (app-lease.ts holdApp)
+ * holds it to the same between this Bops, the owner's other Macs, its computer's runner and Bops Cloud's jobs.
  */
 async function withApp<T>(wsId: string, name: string, kind: AppWork, fn: () => Promise<T>): Promise<T> {
   const key = `${wsId}/${name}`;
@@ -249,10 +322,15 @@ async function withApp<T>(wsId: string, name: string, kind: AppWork, fn: () => P
   }
   let done = () => {};
   underWay.set(key, { kind, done: new Promise<void>((r) => (done = r)) });
+  let lease: AppLease | null = null;
   try {
+    lease = await holdApp(wsId, name, kind);
     return await fn();
   } finally {
+    lease?.free();
     underWay.delete(key);
+    // (It may have made or removed deploy projects or links: each computer's room is read again.)
+    roomsMoved();
     done();
   }
 }
@@ -277,12 +355,13 @@ function siteIn(h: AppHosting, name: string, site?: unknown): SiteHosting {
   if (site === undefined || site === null || site === "" || site === name) return { ...h, site: name };
   const s = typeof site === "string" ? h.sites?.find((x) => x.name === site) : undefined;
   if (!s) throw new HostedAppError(NO_SITE, 404);
-  const { projectId: _project, url: _url, preview: _preview, passwordOff: _off, passwordSet: _set, ...rest } = h;
+  const { projectId: _project, url: _url, preview: _preview, passwordOff: _off, passwordSet: _set, settings: _settings, ...rest } = h;
   void _project;
   void _url;
   void _preview;
   void _off;
   void _set;
+  void _settings;
   return { ...rest, ...keptOf(s), site: s.name };
 }
 
@@ -299,13 +378,14 @@ const sitesOf = (h: AppHosting, name: string): SiteHosting[] => [siteIn(h, name)
  * A site's Published deploy project, the URL an older Bops kept of it (never written now: Published lives on its
  * domains), its Preview label's copy, and its Preview password's choice and when it was set, as one change keeps them.
  */
-type SiteKept = { projectId?: string; url?: string; preview?: string; passwordOff?: true; passwordSet?: PasswordSet };
+type SiteKept = { projectId?: string; url?: string; preview?: string; passwordOff?: true; passwordSet?: PasswordSet; settings?: SiteSettings };
 const keptOf = (x: SiteKept): SiteKept => ({
   ...(x.projectId ? { projectId: x.projectId } : {}),
   ...(x.url ? { url: x.url } : {}),
   ...(x.preview ? { preview: x.preview } : {}),
   ...(x.passwordOff ? { passwordOff: true as const } : {}),
   ...(x.passwordSet ? { passwordSet: x.passwordSet } : {}),
+  ...(x.settings && Object.keys(x.settings).length ? { settings: x.settings } : {}),
 });
 /**
  * What a site's record keeps of its Local (heardLocals): its port there (only while it stays on that computer:
@@ -324,8 +404,8 @@ function keepSite(wsId: string, name: string, site: string, fn: (s: SiteKept) =>
   keepHosting(wsId, name, (h) => {
     if (!h) return h;
     if (site === name) {
-      const { projectId, url, preview, passwordOff, passwordSet, ...rest } = h;
-      return { ...rest, ...keptOf(fn({ projectId, url, preview, passwordOff, passwordSet })) };
+      const { projectId, url, preview, passwordOff, passwordSet, settings, ...rest } = h;
+      return { ...rest, ...keptOf(fn({ projectId, url, preview, passwordOff, passwordSet, settings })) };
     }
     if (!h.sites?.some((x) => x.name === site)) return h;
     return { ...h, sites: h.sites.map((x) => (x.name === site ? { name: x.name, ...localKept(x), ...keptOf(fn(x)) } : x)) };
@@ -348,15 +428,20 @@ function movedTo(h: AppHosting | undefined, name: string, botId: string, compute
   if (h && !h.lost && !stays)
     for (const s of sitesOf(h, name)) if (s.projectId) left.push({ site: s.site, computerId: h.computerId, projectId: s.projectId });
   const behind = left.filter((x, i) => x.computerId !== computerId && left.findIndex((y) => y.projectId === x.projectId) === i);
-  const more = behind.length ? { behind } : {};
+  // Where its production is on GitHub (and its point) is Ingot's and GitHub's, never a computer's: it always comes along.
+  const more = { ...(behind.length ? { behind } : {}), ...(h?.github ? { github: h.github } : {}) };
   if (stays) return { botId, computerId, ...keptOf(h), ...localKept(h), ...(h.sites?.length ? { sites: h.sites } : {}), ...(h.copies?.length ? { copies: h.copies } : {}), ...more };
   return {
     botId,
     computerId,
     ...(h?.preview ? { preview: h.preview } : {}),
     ...(h?.passwordOff ? { passwordOff: true as const } : {}),
+    // Settings saved for a Published not made yet are its, wherever it's made.
+    ...(h?.settings ? { settings: h.settings } : {}),
     ...(h ? localKept(h, false) : {}),
-    ...(h?.sites?.length ? { sites: h.sites.map((x) => ({ name: x.name, ...(x.preview ? { preview: x.preview } : {}), ...(x.passwordOff ? { passwordOff: true as const } : {}), ...localKept(x, false) })) } : {}),
+    ...(h?.sites?.length
+      ? { sites: h.sites.map((x) => ({ name: x.name, ...(x.preview ? { preview: x.preview } : {}), ...(x.passwordOff ? { passwordOff: true as const } : {}), ...(x.settings ? { settings: x.settings } : {}), ...localKept(x, false) })) }
+      : {}),
     ...more,
   };
 }
@@ -741,12 +826,49 @@ export async function listApps(wsId: string): Promise<HostedAppsAnswer> {
   const domainsOn = domainsReader();
   const projectsOn = projectsReader();
   const urlsOn = urlsReader();
+  // (Each computer's room, read alongside: one with no line, or that couldn't be read, says none.)
+  const roomRead = why ? Promise.resolve([]) : roomsFor(wsId, kept).catch(() => [] as ComputerRoom[]);
   const apps = await Promise.all(kept.map(([name, h]) => appView(wsId, name, h, on, why, ours, (w) => (closed = w), domainsOn, projectsOn, urlsOn)));
   apps.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.name.localeCompare(b.name));
   if (why) return { enabled: false, why, apps };
   held(ours);
   if (!closed && !kept.some(([name, h]) => sitesOf(h, name).some((x) => x.projectId))) closed = await probe(wsId);
-  return closed ? { enabled: false, why: closed, apps } : { enabled: true, apps };
+  const room = await roomRead;
+  held(ours);
+  return closed ? { enabled: false, why: closed, apps } : { enabled: true, apps, ...(room.length ? { room } : {}) };
+}
+
+/**
+ * On a computer's runner: the apps of workspace `wsId` whose home is this computer (not lost, on it), as the Apps page
+ * reads them (appView, each of the computer's lists read once for all of them), only `names` when given, MEMBER_APPS
+ * at most; and the workspace's domains bought through Orgo that this computer may use, as its own list says them
+ * (owned_domains: null when Orgo didn't say); and `home`, this computer and every app whose home it is, for its room
+ * (apps-for-members.ts memberRoomOf: its own two lists, with its own sign in). What lib/server/apps-view-share.ts tells
+ * Bops Cloud members see, with the owner's Mac on or off. Nothing anywhere else.
+ */
+export async function appsViewHere(
+  wsId: string,
+  names?: readonly string[],
+): Promise<{ apps: HostedApp[]; owned: { id: string; domain: string }[] | null; home?: { computerId: string; names: string[] } }> {
+  const here = (process.env.BOPS_RUNNER_COMPUTER ?? "").toLowerCase();
+  const ws = workspace(wsId);
+  if (!onRunner() || !here || !ws) return { apps: [], owned: null };
+  const ours = sameState();
+  const homeHere = Object.entries(ws.hostedApps ?? {}).filter(([name, h]) => isRepoName(name) && !h.lost && h.computerId.toLowerCase() === here);
+  const kept = homeHere.filter(([name]) => !names || names.includes(name)).slice(0, MEMBER_APPS);
+  if (!kept.length) return { apps: [], owned: null };
+  const why = await closedHere();
+  const on = await reposOf(wsId);
+  const [domainsOn, projectsOn, urlsOn] = [domainsReader(), projectsReader(), urlsReader()];
+  const apps = await Promise.all(kept.map(([name, h]) => appView(wsId, name, h, on, why, ours, () => {}, domainsOn, projectsOn, urlsOn).catch(() => null)));
+  const computerId = kept[0][1].computerId;
+  const list = await domains.ofComputer(computerId).catch(() => null);
+  return {
+    apps: apps.filter((a): a is HostedApp => !!a),
+    owned: list?.owned_domains?.map(({ id, domain }) => ({ id, domain })) ?? null,
+    // Its computer and every app whose home it is (its room is told with the view: apps-view-share.ts), never sent as they are.
+    home: { computerId, names: homeHere.map(([name]) => name) },
+  };
 }
 
 /** One app as it is now, as the Apps page lists it (after a change to its sites). */
@@ -806,7 +928,11 @@ export async function appCommits(wsId: string, name: string, before: string | nu
 
 /** Orgo turned a deploy call down: its own words when it said why (a paid plan needed, hosting blocked), else ours. */
 const refused = (e: unknown) =>
-  e instanceof OrgoError ? new HostedAppError(e.said ? `Orgo says: ${e.said}` : "Orgo didn't take that. Try again in a minute.", e.status >= 400 && e.status < 500 ? e.status : 502) : e;
+  computerRefused(e)
+    ? new HostedAppError(`${computerRefusalWords(e.code)}.`, 403, { code: "COMPUTER_KEY" })
+    : e instanceof OrgoError
+      ? new HostedAppError(e.said ? `Orgo says: ${e.said}` : "Orgo didn't take that. Try again in a minute.", e.status >= 400 && e.status < 500 ? e.status : 502)
+      : e;
 
 /**
  * A deploy project's name on Orgo, which its public URL takes: the repo's name, cut to the 32 characters
@@ -906,15 +1032,58 @@ async function urlsNow(computerId: string, ours: () => boolean): Promise<{ urls:
 }
 
 /**
+ * What Bops makes on a computer for a new app's first deploy (or a new site's): its Preview, a public URL and a project
+ * on it (sendPreview, ensurePreview). Its Published project isn't made then (prodIfAny): only when it's first needed, a
+ * Publish or a domain (ensureProd), counted then as what that deploy makes (lib/hosted-apps.ts roomTakes). How many more
+ * new apps a computer has room for is counted with it (roomOn): change it here when a first deploy makes more or less.
+ */
+export const NEW_APP_TAKES = { projects: 1, urls: 1 } as const;
+
+/**
+ * A site's Published project on the app's computer (prodIn), found without making one (prodIfAny's): its record
+ * rewritten to it when it names another. `projectId` none: it has no Published project yet.
+ */
+async function prodIfAny(wsId: string, name: string, s: SiteHosting, ours: () => boolean): Promise<SiteHosting> {
+  const repo = ingotRepo(wsId, name);
+  const projects = await projectsNow(s.computerId, ours);
+  const all = hostingOf(wsId, name) ?? s;
+  const found = prodIn(projects, all, name, s.site, repo);
+  if (!found) {
+    const { projectId: _none, ...rest } = s;
+    void _none;
+    return rest;
+  }
+  if (found.id !== siteIn(all, name, s.site).projectId) keepSite(wsId, name, s.site, (x) => ({ ...x, projectId: found.id }));
+  return { ...s, projectId: found.id };
+}
+
+/** A site's settings saved before it had a Published project (AppHosting.settings), as a create takes them: its port apart. */
+/** Published's port saved for it in Settings (AppHosting.settings), taken on its computer by the time it's made. */
+const savedPortTaken = (port: number) => new HostedAppError(`Port ${port} is in use on its computer. Change Published's port in Settings.`, 409, { field: "port" });
+
+const keptSettings = (s: SiteHosting): { port?: number; settings?: DeploySettings } => {
+  const { port, ...rest } = s.settings ?? {};
+  return { ...(typeof port === "number" ? { port } : {}), ...(Object.keys(rest).length ? { settings: rest } : {}) };
+};
+
+/**
  * A site's Published project on the app's computer (prodIn), its record rewritten to it when it names another,
  * or made now when there's none (nothing deployed): named with a random Published label sealed for the site,
- * on the first port free from 3100, and with no public URL of its own (a Published site lives on its domains;
- * an orgo-web that doesn't know that flag gives it a random one, never shown). Made before a site's Preview is,
- * before a domain is connected, and on its first Local start, so a Bops 0.0.32 deploying it (which takes the
- * repo's oldest project when its record names none) always finds Published's. `env`: variables to make it
- * with, or to set on the one found.
+ * on the first port free from 3100 (or the port saved for it, when that's free), and with no public URL of its own
+ * (a Published site lives on its domains; an orgo-web that doesn't know that flag gives it a random one, never
+ * shown). Made only when it's first needed: Publish (sendDeploys, promoteApp), a domain pointed at it (appTarget),
+ * and variables saved for it (Orgo keeps those only on a project). Never for a Preview, settings or a Local, which
+ * find one with prodIfAny. Its settings saved before (AppHosting.settings) go in its create, then off the record.
+ * `env`: variables to make it with, or to set on the one found.
  */
-async function ensureProd(wsId: string, name: string, s: SiteHosting, ours: () => boolean, env?: Record<string, string>): Promise<SiteHosting & { projectId: string }> {
+async function ensureProd(
+  wsId: string,
+  name: string,
+  s: SiteHosting,
+  ours: () => boolean,
+  env?: Record<string, string>,
+  opts: { settings?: DeploySettings; made?: (p: OrgoDeployProject) => void } = {},
+): Promise<SiteHosting & { projectId: string }> {
   const repo = ingotRepo(wsId, name);
   const projects = await projectsNow(s.computerId, ours);
   const all = hostingOf(wsId, name) ?? s;
@@ -935,23 +1104,41 @@ async function ensureProd(wsId: string, name: string, s: SiteHosting, ours: () =
   held(ours);
   const names = new Set(projects.map((p) => p.name));
   const ports: number[] = [...taken];
+  // Settings saved before it had a project: in its create (what's asked now over them), on their port when it's free.
+  const saved = keptSettings(siteIn(all, name, s.site));
+  const settings = saved.settings || opts.settings ? { ...saved.settings, ...opts.settings } : undefined;
+  const portFree = (p: number) => !ports.includes(p) && !projects.some((x) => x.port === p) && !urls.some((u) => u.port === p);
+  // The port saved for it (Settings, before it had a project) is the one it's made on, never another one in silence: one
+  // something else on its computer took meanwhile is said, and nothing is made.
+  if (saved.port !== undefined && !portFree(saved.port)) throw savedPortTaken(saved.port);
   for (let tries = 0; ; tries++) {
     let label = newLabel("prod", repo, s.site);
     while (names.has(label)) label = newLabel("prod", repo, s.site);
-    const port = freePort(projects, urls, ports);
-    const made = await deploys.create(s.computerId, { repo, name: label, port, publicUrl: false, ...(env && Object.keys(env).length ? { env } : {}) }).catch((e: unknown) => e as Error);
+    const port = saved.port ?? freePort(projects, urls, ports);
+    const made = await deploys.create(s.computerId, { repo, name: label, port, publicUrl: false, ...(env && Object.keys(env).length ? { env } : {}), ...(settings ? { settings } : {}) }).catch((e: unknown) => e as Error);
     held(ours);
     if (made instanceof OrgoError && tries < 5 && made.code === "NAME_TAKEN") names.add(label);
+    else if (made instanceof OrgoError && made.code === "PORT_TAKEN" && saved.port !== undefined) throw savedPortTaken(saved.port);
     else if (made instanceof OrgoError && tries < 5 && made.code === "PORT_TAKEN") ports.push(port);
     else if (made instanceof OrgoError && (made.code === "PROJECT_LIMIT" || made.code === "SERVICE_LIMIT"))
       throw new HostedAppError(`${bot(s.botId)?.name ?? "That bot"}'s computer already runs as many apps as one computer can. Remove a site or a left over first.`, 409);
-    else if (made instanceof OrgoError && made.code === "INVALID_ENV") throw settingsRefused(made);
+    else if (made instanceof OrgoError && (made.code === "INVALID_ENV" || made.code === "INVALID_COMMAND" || made.code === "INVALID_HEALTH_PATH")) throw settingsRefused(made);
     else if (made instanceof Error) throw refused(made);
     else if (!made.enabled) throw new HostedAppError(made.why, 403);
     else {
       // The window reads the app again: it has a deploy project now.
       keepHosting(wsId, name, (x) => x && { ...x, queuedAt: Date.now() });
-      return keep(made.value.id);
+      opts.made?.(made.value);
+      const kept = keep(made.value.id);
+      // Its settings saved before live on its project now (best effort: a runner may not be let drop them yet).
+      if (saved.port !== undefined || saved.settings) {
+        try {
+          keepSite(wsId, name, s.site, ({ settings: _gone, ...x }) => (void _gone, x));
+        } catch {
+          /* kept on the record: only read while it has no Published project */
+        }
+      }
+      return kept;
     }
   }
 }
@@ -1143,6 +1330,93 @@ function urlsReader(): UrlsOn {
   };
 }
 
+/* ---------------- How many more apps a computer has room for ---------------- */
+
+/** How long a computer's room is kept once read (roomOn): the Apps page reads its list every few seconds while a deploy runs. */
+const ROOM_MS = 30_000;
+/** Each computer's room as last read, by "<wsId>/<computerId>", and when (roomOn); all dropped once work on an app ends (withApp), none kept while it's under way. */
+const rooms = (g.bopsRooms ??= new Map());
+
+/**
+ * What a computer's two lists say of its room for new apps (`takes`: what each one makes, NEW_APP_TAKES): every deploy
+ * project and public URL counts, deployed or not. A cap that's negative is none (that one never runs out); public URLs
+ * not open there have none either. Null, so no line: no cap on either, or an orgo-web that doesn't say the projects' cap
+ * (one from before it, or a computer that can't host apps).
+ */
+export function roomOf(projects: { projects?: unknown[]; limit?: unknown }, urls: Pick<OrgoPublicUrls, "enabled" | "limit" | "public_urls">, takes: { projects: number; urls: number } = NEW_APP_TAKES): AppsRoom | null {
+  const capOf = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.floor(v) : null);
+  const limit = capOf(projects.limit);
+  if (limit === null) return null;
+  const used = projects.projects?.length ?? 0;
+  const urlsLimit = urls.enabled ? (capOf(urls.limit) ?? -1) : -1;
+  const urlsUsed = urls.public_urls?.length ?? 0;
+  const fits = (cap: number, n: number, each: number) => (cap < 0 || each <= 0 ? Infinity : Math.max(0, Math.floor((cap - n) / each)));
+  const byProjects = fits(limit, used, takes.projects);
+  const byUrls = fits(urlsLimit, urlsUsed, takes.urls);
+  const apps = Math.min(byProjects, byUrls);
+  if (apps === Infinity) return null;
+  return { used, limit, urlsUsed, urlsLimit, apps, ...(byUrls < byProjects ? { urlsFirst: true as const } : {}) };
+}
+
+/** Whether work on one of the workspace's apps is under way here (withApp): what's on its computers may be changing. */
+const workOn = (wsId: string) => [...underWay.keys()].some((k) => k.startsWith(`${wsId}/`));
+
+/**
+ * How many more new apps a computer has room for, with how many deploy projects and public URLs it has of its caps
+ * (roomOf), from orgo-web's two lists (one call each, with the owner's key or, on a runner, the computer's own). Kept
+ * ROOM_MS, and read again once work on an app ends here (a deploy, a remove, a left over removed: withApp). While work
+ * on one of the workspace's apps is under way, read each time and never kept: what it changed on Orgo is said at once
+ * (a left over removed, the page reading its list again as the app's stamp moves), never the room from before it. Null:
+ * no line (no cap, hosting not open here), and a read that failed or was slow, which is never kept and never a number.
+ */
+export function roomOn(wsId: string, computerId: string): Promise<AppsRoom | null> {
+  const key = `${wsId}/${computerId}`;
+  const read = () =>
+    within(
+      Promise.all([deploys.projects(computerId), publicUrls.list(computerId)]).then(([p, u]) => ({ room: p.enabled && u.enabled ? roomOf(p.value, u.value) : null })),
+      READ_MS,
+    );
+  if (workOn(wsId)) return read().then((r) => r?.room ?? null);
+  const kept = rooms.get(key);
+  if (kept && Date.now() - kept.at < ROOM_MS) return kept.room;
+  const reading = read();
+  const entry = { at: Date.now(), room: reading.then((r) => r?.room ?? null) };
+  rooms.set(key, entry);
+  void reading.then((r) => {
+    if (!r && rooms.get(key) === entry) rooms.delete(key);
+  });
+  return entry.room;
+}
+
+/** Every computer's room read again next time (work on an app ended: it may have made or removed projects or links). */
+const roomsMoved = () => rooms.clear();
+
+/** The bot a computer is named for ("Boppy's computer"): the one of the workspace's bots whose own computer it is (workBot). */
+export function roomHost(wsId: string, computerId: string): Bot | undefined {
+  const bots = getState().bots;
+  const on = bots.find((b) => workspaceOf(b) === wsId && computerOf(b.id) === computerId);
+  return on ? workBot(on, bots) : undefined;
+}
+
+/**
+ * The room of every computer the workspace's apps are on (one that lost its computer is on none), and of its main
+ * bot's, where a new app goes (`main`), that one first; each named for its bot. A computer that has no line (roomOn
+ * null) or no bot of the workspace on it now is left out.
+ */
+async function roomsFor(wsId: string, apps: [string, AppHosting][]): Promise<ComputerRoom[]> {
+  const m = mainBot(wsId);
+  const main = m ? computerOf(m.id) : undefined;
+  const on = [...new Set([...(main ? [main] : []), ...apps.filter(([, h]) => !h.lost && h.computerId).map(([, h]) => h.computerId)])];
+  const out = await Promise.all(
+    on.map(async (c): Promise<ComputerRoom | null> => {
+      const host = roomHost(wsId, c);
+      const r = host ? await roomOn(wsId, c) : null;
+      return host && r ? { ...r, computerId: c, bot: host.name, ...(c === main ? { main: true as const } : {}) } : null;
+    }),
+  );
+  return out.filter((x): x is ComputerRoom => !!x);
+}
+
 /**
  * The label a site's Preview is known by besides its seal: its state copy (one sealed for it, or a name the owner
  * chose ahead, which has no seal); or, that copy lost (a Bops 0.0.32 kept its whole record), for an app with one
@@ -1242,8 +1516,8 @@ function leftOversOf(h: AppHosting, name: string, repo: string, projects: OrgoDe
 /**
  * Every site's Preview of an app, by site, as the Apps page shows it, and its left overs: found in its computer's
  * lists, then each Preview project read on its own (the list carries only the computer's newest few deploys, so
- * what one serves is read from its own), and its password as it should be (passwordNow: one set when its link has
- * none, a new one once another deploy went live there). Null when Orgo couldn't say.
+ * what one serves is read from its own), and its password as it should be (passwordNow "first": one set when its link
+ * has none, never a new one for a deploy that went live: watchPreview gives that). Null when Orgo couldn't say.
  */
 async function previewsOf(
   wsId: string,
@@ -1285,8 +1559,24 @@ const seedsFor = (url: string, given?: Record<string, string>): Record<string, s
   ...(given ?? {}),
 });
 
-/** The sign in variables a project has none of yet (AUTH_URL, NEXTAUTH_URL, BETTER_AUTH_URL), set to `url`; never one the user set. */
+/** The settings a project was given by hand (its commands, a health path that isn't Orgo's /), for another made to build the same way; none when it has none. */
+function settingsFrom(p: OrgoDeployProject | undefined): DeploySettings | undefined {
+  if (!p) return undefined;
+  const out: DeploySettings = {};
+  if (p.install_cmd) out.install_cmd = p.install_cmd;
+  if (p.build_cmd) out.build_cmd = p.build_cmd;
+  if (p.start_cmd) out.start_cmd = p.start_cmd;
+  if (typeof p.health_path === "string" && p.health_path !== "/") out.health_path = p.health_path;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * The sign in variables a project has none of yet (AUTH_URL, NEXTAUTH_URL, BETTER_AUTH_URL), set to `url`; never one
+ * the user set. Not from a computer's runner: a project's variables are the owner's (orgo-web takes no change of them
+ * from a computer's own sign in), and a Preview it makes has them from its create (seedsFor).
+ */
 async function seedAuth(computerId: string, p: OrgoDeployProject, url: string, ours: () => boolean) {
+  if (onRunner()) return;
   const has = new Set(p.env_keys ?? []);
   if (has.has("AUTH_URL") || has.has("NEXTAUTH_URL") || has.has("BETTER_AUTH_URL")) return;
   const r = await deploys.env(computerId, p.id, seedsFor(url)).catch(() => null);
@@ -1313,7 +1603,8 @@ function linkRefused(e: unknown): HostedAppError | undefined {
 
 /**
  * A site's Preview on the app's computer, made when it has none (with nothing else under way on the app:
- * withApp), after its Published project (`prod`, made first: ensureProd). Its link comes first: a public URL
+ * withApp), beside its Published project when it has one (`prod`: prodIfAny; Published is made only when it's first
+ * needed, never for a Preview). Its link comes first: a public URL
  * with its label (made before the project, so orgo-web's first deploy adopts it and never owns it: removing
  * the project leaves it), then the project, named with the same label, on the URL's port. Found again by its
  * seal, so one half gone heals: a URL with no project gets the project again on its port; a project with no URL
@@ -1321,13 +1612,13 @@ function linkRefused(e: unknown): HostedAppError | undefined {
  * label; else its state copy's label is used again; else a new one. A label someone took meanwhile gets a new one,
  * said in `said` (the user adds the new link to Google sign in). `given`: a name the owner chose ahead, used when
  * the site has no Preview yet (once it has one, its name never changes). `env`: the user's variables to make it
- * with, on top of the sign in seeds (seedsFor). Its link has a password once it's there (passwordNow), unless the
- * owner turned it off.
+ * with, on top of the sign in seeds (seedsFor). Its link has a password once it's there (passwordNow "made": one set
+ * at once when it has none), unless the owner turned it off.
  */
 async function ensurePreview(
   wsId: string,
   name: string,
-  prod: SiteHosting & { projectId: string },
+  prod: SiteHosting,
   ours: () => boolean,
   opts: { env?: Record<string, string>; given?: string } = {},
 ): Promise<{ project: OrgoDeployProject; url: OrgoPublicUrl; said?: string; made: boolean }> {
@@ -1338,11 +1629,13 @@ async function ensurePreview(
   const all = hostingOf(wsId, name) ?? prod;
   const s = siteIn(all, name, prod.site);
   const found = previewIn(projects, urls, repo, prod.site, knownLabel(s, all, name, repo, projects, urls));
-  const prodPort = projects.find((p) => p.id === prod.projectId)?.port;
-  // (Never Published's port, nor one a custom domain points at: a project there would serve that domain.)
-  const skip = [...(typeof prodPort === "number" ? [prodPort] : []), ...(await domainPorts(c))];
+  const fromProd = prod.projectId ? projects.find((p) => p.id === prod.projectId) : undefined;
+  const prodPort = fromProd?.port;
+  // (Never Published's port, nor one a custom domain points at: a project there would serve that domain. With no
+  // Published yet, never the port saved for it either: AppHosting.settings.)
+  const savedPort = fromProd ? undefined : keptSettings(s).port;
+  const skip = [...(typeof prodPort === "number" ? [prodPort] : []), ...(savedPort !== undefined ? [savedPort] : []), ...(await domainPorts(c))];
   held(ours);
-  const fromProd = projects.find((p) => p.id === prod.projectId);
   const keepLabel = (label: string) => {
     if (siteIn(hostingOf(wsId, name) ?? all, name, prod.site).preview !== label) keepSite(wsId, name, prod.site, (x) => ({ ...x, preview: label }));
   };
@@ -1350,33 +1643,25 @@ async function ensurePreview(
     throw new HostedAppError(`Its preview is at ${found.url?.url ?? found.label} already, and its link never changes.`, 409, { code: "PREVIEW_NAMED" });
   /** What it answers, its link's password set first when it has none (best effort). */
   const locked = async <T extends { project: OrgoDeployProject; url: OrgoPublicUrl }>(r: T): Promise<T> => {
-    await passwordNow(wsId, name, prod.site, c, r.url, r.project.current?.id ?? null, ours);
+    await passwordNow(wsId, name, prod.site, c, r.url, r.project.current?.id ?? null, ours, "made");
     return r;
   };
-  /** Its project made on `port` with `label`, seeded, built as Published builds (a legacy Published's commands copied once). */
+  /**
+   * Its project made on `port` with `label`, seeded (its sign in at its own link: seedsFor), and built as Published
+   * builds: Published's commands set by hand (a legacy one's), or, with no Published yet, the ones saved for it
+   * (AppHosting.settings), go in the same create, so its first build has them.
+   */
   const makeProject = async (label: string, url: OrgoPublicUrl): Promise<OrgoDeployProject | "name" | "port"> => {
     const env = seedsFor(url.url, opts.env);
-    const made = await deploys.create(c, { repo, name: label, port: url.port, env }).catch((e: unknown) => e as Error);
+    const settings = fromProd ? settingsFrom(fromProd) : keptSettings(s).settings;
+    const made = await deploys.create(c, { repo, name: label, port: url.port, env, ...(settings ? { settings } : {}) }).catch((e: unknown) => e as Error);
     held(ours);
     if (made instanceof OrgoError && made.code === "NAME_TAKEN") return "name";
     if (made instanceof OrgoError && made.code === "PORT_TAKEN") return "port";
     if (made instanceof OrgoError && (made.code === "PROJECT_LIMIT" || made.code === "SERVICE_LIMIT")) throw new HostedAppError(PREVIEW_WORDS.noRoom(bot(prod.botId)?.name ?? "That bot", prod.site), 409, { code: made.code });
-    if (made instanceof OrgoError && made.code === "INVALID_ENV") throw settingsRefused(made);
+    if (made instanceof OrgoError && (made.code === "INVALID_ENV" || made.code === "INVALID_COMMAND" || made.code === "INVALID_HEALTH_PATH")) throw settingsRefused(made);
     if (made instanceof Error) throw refused(made);
     if (!made.enabled) throw new HostedAppError(made.why, 403);
-    // Published's commands set by hand (a legacy one's, or ones saved before its first deploy): its Preview builds the same way to start with.
-    if (fromProd) {
-      const patch: Parameters<typeof deploys.change>[2] = {};
-      if (fromProd.install_cmd) patch.install_cmd = fromProd.install_cmd;
-      if (fromProd.build_cmd) patch.build_cmd = fromProd.build_cmd;
-      if (fromProd.start_cmd) patch.start_cmd = fromProd.start_cmd;
-      if (typeof fromProd.health_path === "string" && fromProd.health_path !== "/") patch.health_path = fromProd.health_path;
-      if (Object.keys(patch).length) {
-        const r = await deploys.change(c, made.value.id, patch).catch(() => null);
-        held(ours);
-        if (r?.enabled) return r.value;
-      }
-    }
     return made.value;
   };
   /** Its project made on its URL's port, the URL moved to a free port when an app on the computer holds that one. */
@@ -1431,7 +1716,8 @@ async function ensurePreview(
   // None on this computer: its label chosen, then its link and its project made.
   let label: string | undefined = opts.given;
   let fromOld = false;
-  if (!label && !said) {
+  // (Never from a computer's runner: it never removes or moves a link of another computer.)
+  if (!label && !said && !onRunner()) {
     const moved = await previewElsewhere(wsId, name, all, prod.site, repo, c, ours);
     if (moved) {
       label = moved.label;
@@ -1483,6 +1769,8 @@ async function ensurePreview(
  * computer can't take it, it's put back there. Undefined: none, or it couldn't be moved (a new one is made).
  */
 async function previewElsewhere(wsId: string, name: string, h: AppHosting, site: string, repo: string, here: string, ours: () => boolean): Promise<{ label: string } | undefined> {
+  // (A computer's runner never touches another computer's links: a new label is made instead.)
+  if (onRunner()) return undefined;
   const others = [
     ...new Set([
       ...(h.behind ?? []).map((b) => b.computerId),
@@ -1509,7 +1797,7 @@ async function previewElsewhere(wsId: string, name: string, h: AppHosting, site:
 /**
  * deployApp to the Preview (with nothing else under way on the app: withApp): changeset `at` (the newest on main
  * by default) of every site, one after another, or the one `site` names, each on its Preview project on the app's
- * computer (made the first time, after Published's: ensureProd, ensurePreview). Published is never touched.
+ * computer (made the first time: ensurePreview). Published is never touched, nor made (prodIfAny).
  * Answers the app as it is now, and each site's link.
  */
 async function sendPreview(
@@ -1527,7 +1815,7 @@ async function sendPreview(
     try {
       const now = stillOn(wsId, name, kept);
       if (site !== name && !now.sites?.some((x) => x.name === site)) continue;
-      const prod = await ensureProd(wsId, name, siteIn(now, name, site), ours);
+      const prod = await prodIfAny(wsId, name, siteIn(now, name, site), ours);
       stillOn(wsId, name, kept);
       let pv = await ensurePreview(wsId, name, prod, ours);
       if (pv.said) said.push(pv.said);
@@ -1544,6 +1832,8 @@ async function sendPreview(
       if (got instanceof Error) throw refused(got);
       if (!got.enabled) throw new HostedAppError(got.why, 403);
       deployed.push({ site, deployment: got.value, url: pv.url.url });
+      // Its link gets a new password once this deploy is live, from this Bops (watchPreview).
+      previewQueued(wsId, name, site, prod.computerId, pv.project.id, pv.url, got.value, ours);
     } catch (e) {
       if (deployed.length && ours()) keepHosting(wsId, name, (x) => x && { ...x, queuedAt: Date.now() });
       throw partly(e, todo.length, deployed.map((d) => d.site), site, " to its preview");
@@ -1557,14 +1847,15 @@ async function sendPreview(
 
 /**
  * A site's Preview project as orgo-web has it now (null: none yet), read for what's asked of it (logs, settings,
- * variables, a rollback), with Published's project as the computer lists it (for its variables' names).
+ * variables, a rollback), with Published's project as the computer lists it (for its variables' names), and its link
+ * as Orgo lists it (`link`, when it has one: a rollback's or a new port's build gets a new password once it's live).
  */
 async function previewOf(
   wsId: string,
   name: string,
   ours: () => boolean,
   site?: unknown,
-): Promise<{ h: SiteHosting & { projectId: string }; p: OrgoDeployProject; prod: OrgoDeployProject | undefined } | null> {
+): Promise<{ h: SiteHosting & { projectId: string }; p: OrgoDeployProject; prod: OrgoDeployProject | undefined; link?: OrgoPublicUrl } | null> {
   if (!workspace(wsId)) throw new HostedAppError("That workspace is gone.", 404);
   const h = isRepoName(name) ? hostingAt(wsId, name, site) : undefined;
   if (!h) throw new HostedAppError(NO_APP, 404);
@@ -1581,7 +1872,7 @@ async function previewOf(
   const p = await deploys.project(h.computerId, found.project.id).catch((e: unknown) => Promise.reject(refused(e)));
   held(ours);
   if (!p.enabled) throw new HostedAppError(p.why, 403);
-  return { h: { ...h, projectId: found.project.id, ...(found.url ? { url: found.url.url } : {}) }, p: p.value, prod: prodIn(list, all, name, h.site, repo) };
+  return { h: { ...h, projectId: found.project.id, ...(found.url ? { url: found.url.url } : {}) }, p: p.value, prod: prodIn(list, all, name, h.site, repo), ...(found.url ? { link: found.url } : {}) };
 }
 
 /* ---------------- Its Preview's password ---------------- */
@@ -1589,20 +1880,30 @@ async function previewOf(
 /*
  * Each site's Preview asks for a password (orgo-web's gate on its public URL: a browser without its cookie gets a
  * password page first), unless the owner turned it off for that site (AppHosting.passwordOff). Bops sets one as soon
- * as the link exists or is found without one, on any Mac (passwordNow: ensurePreview, and each read of the Apps page),
- * and a new one once each Preview deploy goes live (its live deploy is another than the one the last was set with:
- * AppHosting.passwordSet); a deploy that fails or stops leaves it as it was, and Published never has one. Orgo keeps
- * the password: Bops keeps only the owner's choice and when it set one. A link Orgo can't tell about (`protected`
- * absent: an orgo-web from before passwords) is left alone, and one Orgo can't put a password on yet (503
+ * as the link exists (the Bops that made it: passwordNow "made", in ensurePreview) or is found without one, on any Mac
+ * or runner (passwordNow "first": each read of the Apps page, the window's read of it, once it's a minute old), so a
+ * Preview is never public; a read never makes a new one because another deploy went live. A new one comes once with
+ * each Preview deploy, from the Bops that queued it, as it goes live (watchPreview: that deploy is the project's current
+ * one; passwordNow "rotate", recorded on AppHosting.passwordSet; one Orgo didn't take is tried again at the watch's next
+ * look); a deploy that fails or stops, or that a newer one replaced, leaves it as it was, and Published never has one. Orgo
+ * keeps the password: Bops keeps only the owner's choice and when it set one. A link Orgo can't tell about
+ * (`protected` absent: an orgo-web from before passwords) is left alone, and one Orgo can't put a password on yet (503
  * PASSWORD_UNAVAILABLE, before its migration) or that the user's key can't change (403) is left alone for an hour,
- * so nothing is tried again and again. The password is the owner's to see beside the link, in the window alone
- * (PreviewPassword), and members' the owner gave Your Apps at Write (lib/server/apps-for-members.ts): never in a
- * bot's chat or prompt.
+ * so nothing is tried again and again.
+ *
+ * Whoever sets it shares it: each password set, the very one sent to Orgo, goes to Bops Cloud too (preview-password-share.ts),
+ * which keeps it for the people the owner gave Your Apps at Write, Admins too (cloud/preview-passwords.ts). A runner
+ * signs in as its computer, which orgo-web lets set a public URL's password but never read it, so what a runner set
+ * reaches them only that way, whether the owner's Mac is on or not. The password is the owner's to see beside the
+ * link, in the window alone (PreviewPassword), and those people's: never in a bot's chat or prompt, nor in a log.
  */
 
-/** A Preview password's characters: letters and digits, without the ones that look alike (0, O, o, 1, l, I). */
-const PASSWORD_ABC = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; // gitleaks:allow (an alphabet, not a key)
-export const PASSWORD_LENGTH = 7;
+/**
+ * A Preview password's characters: letters and digits, without the ones that look alike (0, O, o, 1, l, I), and how many
+ * it has: Bops Cloud's rule for one (cloud/protocol.ts PREVIEW_PASSWORD), which takes no other.
+ */
+const PASSWORD_ABC = PREVIEW_PASSWORD_ABC;
+export const PASSWORD_LENGTH = PREVIEW_PASSWORD_LENGTH;
 
 /** A new Preview password: PASSWORD_LENGTH random characters of PASSWORD_ABC, case sensitive, at least one a letter and one a digit. */
 export function newPassword(rand: (n: number) => number = (n) => randomInt(n)): string {
@@ -1621,6 +1922,10 @@ const passwordRefused = (g.bopsPasswordRefused ??= new Map<string, number>());
  */
 const PASSWORD_AGAIN_MS = 5 * 60_000;
 const PASSWORD_LATER_MS = 60 * 60_000;
+/** Links whose password this runner just turned off for a co-owner (setPreviewPassword), until when: their record says so once Bops Cloud's write is back here. */
+const offHere = (g.bopsPasswordsOffHere ??= new Map<string, number>());
+const OFF_HERE_MS = 5 * 60_000;
+const turnedOffHere = (key: string) => (offHere.get(key) ?? 0) > Date.now();
 /** Orgo can't put a password on a link yet: before its migration (503 PASSWORD_UNAVAILABLE), or the user's key can't (403). */
 const passwordUnavailable = (e: unknown) => e instanceof OrgoError && ((e.status === 503 && e.code === "PASSWORD_UNAVAILABLE") || e.status === 403);
 
@@ -1644,45 +1949,236 @@ async function onePassword<T extends boolean | undefined>(key: string, fn: () =>
 }
 
 /**
- * A site's Preview password as it should be now, from its link as Orgo listed it (`url`) and the deploy live on its
- * Preview (`live`: its project's current one, null: none): one set when Orgo says the link has none, a new one when
- * another deploy went live since the last was set (passwordSet), the record kept. Nothing when the owner turned it
- * off, Orgo can't tell, Orgo turned its link off, or Orgo turned a set down lately (PASSWORD_AGAIN_MS, or
- * PASSWORD_LATER_MS). Answers whether the link asks for one now (undefined: Orgo can't tell). Best effort: it never
- * throws.
+ * How long a link just made is left to the Bops that made it (passwordNow "first"): that one sets its first password as
+ * soon as its project is made (ensurePreview), and a read elsewhere meanwhile (the owner's Apps page, another Mac of the
+ * owner's) would set another, whose share to Bops Cloud could land after the one Orgo kept. By Orgo's created_at, either
+ * way from this clock, so one a little off only shortens or lengthens the wait.
  */
-async function passwordNow(wsId: string, name: string, site: string, computerId: string, url: OrgoPublicUrl, live: string | null, ours: () => boolean): Promise<boolean | undefined> {
+const FIRST_WAIT_MS = 60_000;
+const justMade = (url: OrgoPublicUrl) => {
+  const made = Date.parse(url.created_at ?? "");
+  return Number.isFinite(made) && Math.abs(Date.now() - made) < FIRST_WAIT_MS;
+};
+
+/** Orgo didn't answer a set of a link's password, or answered 5xx (not PASSWORD_UNAVAILABLE): it may have made it all the same. */
+const setMaybeMade = (e: unknown) => !(e instanceof OrgoError) || (e.status >= 500 && !passwordUnavailable(e));
+
+/**
+ * A link's password set to `password` (null: none), sent once more, the same, when Orgo didn't answer or answered 5xx: it
+ * may have made the first (a set that timed out after Orgo took it), and the same one again is harmless. So what Bops
+ * shares is what the link has, rather than a password nobody knows (a runner can't read one back).
+ */
+async function setPasswordSure(computerId: string, urlId: string, password: string | null) {
+  try {
+    return await publicUrls.setPassword(computerId, urlId, password);
+  } catch (e) {
+    if (!setMaybeMade(e)) throw e;
+    return publicUrls.setPassword(computerId, urlId, password);
+  }
+}
+
+/**
+ * How passwordNow goes. "first" (a read of the link: the Apps page, the window's password) sets one only when Orgo says
+ * the link has none, and not while it's just made (FIRST_WAIT_MS: the Bops that made it sets it); "made" (ensurePreview,
+ * on the link it just made or found) the same, at once; neither ever sets one because another deploy went live.
+ * "rotate" (watchPreview, once the Preview deploy this Bops queued is live) sets a new one in place of the one the link
+ * has, unless one was set for that deploy already.
+ */
+type PasswordMode = "first" | "made" | "rotate";
+
+/** What passwordNow did: whether the link asks for one now (`on`; undefined: Orgo can't tell), and `again` when a rotation didn't go through for now (Orgo didn't take it), for its watch to try at its next look. */
+type PasswordDone = { on: boolean | undefined; again?: true };
+
+/**
+ * A site's Preview password as it should be now, from its link as Orgo listed it (`url`) and the deploy live on its
+ * Preview (`live`: its project's current one, null: none), by `mode`, the record kept (passwordSet: when, and for what
+ * was live). Each password set goes to Bops Cloud too, exactly as it went to Orgo (sharePreviewPassword), for the people
+ * at Write. Nothing when the owner turned it off, Orgo can't tell, Orgo turned its link off, or Orgo turned a set down
+ * lately (PASSWORD_AGAIN_MS, or PASSWORD_LATER_MS). Answers whether the link asks for one now (undefined: Orgo can't
+ * tell). Best effort: it never throws.
+ */
+async function passwordNow(
+  wsId: string,
+  name: string,
+  site: string,
+  computerId: string,
+  url: OrgoPublicUrl,
+  live: string | null,
+  ours: () => boolean,
+  mode: Exclude<PasswordMode, "rotate"> = "first",
+): Promise<boolean | undefined> {
+  return (await passwordAsked(wsId, name, site, computerId, url, live, ours, mode)).on;
+}
+
+/** passwordNow, saying what it did (PasswordDone): what watchPreview calls, in "rotate". */
+async function passwordAsked(wsId: string, name: string, site: string, computerId: string, url: OrgoPublicUrl, live: string | null, ours: () => boolean, mode: PasswordMode): Promise<PasswordDone> {
   const key = `${computerId}/${url.id}`;
-  const was = settingPassword.get(key);
-  if (was) return was;
-  if (typeof url.protected !== "boolean") return undefined;
+  // (A read while one is being set answers as that set does; a rotation waits for it, then goes: onePassword.)
+  const was = mode !== "rotate" ? settingPassword.get(key) : undefined;
+  if (was) return { on: await was };
+  if (typeof url.protected !== "boolean") return { on: undefined };
   const s = siteNow(wsId, name, site, computerId);
-  if (!s || s.passwordOff || url.disabled || !ours()) return url.protected;
-  if (url.protected) {
+  if (!s || s.passwordOff || turnedOffHere(key) || url.disabled || !ours()) return { on: url.protected };
+  if (mode !== "rotate" && url.protected) {
     // (One set before Bops kept when: taken as set for what's live now.)
     if (!s.passwordSet) keepSite(wsId, name, site, (x) => ({ ...x, passwordSet: { at: Date.now(), live } }));
-    if (!s.passwordSet || !live || s.passwordSet.live === live) return true;
+    return { on: true };
   }
+  // (Just made, here or by another Bops: the one that made it sets it.)
+  if (mode === "first" && justMade(url)) return { on: false };
+  if (mode === "rotate") {
+    // (Set for this deploy already: the owner's New password as it went live, say.)
+    if (live && s.passwordSet?.live === live) return { on: url.protected };
+    // A rotation replaces the password the link has. One that has none was turned off on another Bops of the owner's
+    // whose choice hasn't reached this one yet (its record still says one was set): never set again here. Or its first
+    // set never went through (none kept): set now, so a Preview going live is never public.
+    if (!url.protected && s.passwordSet) return { on: false };
+  }
+  // Orgo turned one down lately: not asked again yet. A rotation waits out only the hour (Orgo can't take one at all, or
+  // the key can't), as its watch tries again at its next look rather than on every read of the page.
   const until = passwordRefused.get(key);
-  if (until && Date.now() < until) return url.protected;
-  return onePassword(
+  if (until && Date.now() < until && (mode !== "rotate" || until - Date.now() > PASSWORD_AGAIN_MS)) return { on: url.protected };
+  const said = { again: false };
+  const on = await onePassword(
     key,
     async () => {
-      // (Read again: the owner may have turned it off meanwhile.)
-      if (siteNow(wsId, name, site, computerId)?.passwordOff) return url.protected;
-      const r = await publicUrls.setPassword(computerId, url.id, newPassword()).catch((e: unknown) => e as Error);
+      // (Read again: the owner may have turned it off meanwhile, or the set waited for was for this deploy.)
+      const now = siteNow(wsId, name, site, computerId);
+      if (!now || now.passwordOff || turnedOffHere(key)) return url.protected;
+      if (mode === "rotate" && live && now.passwordSet?.live === live) return true;
+      const password = newPassword();
+      const r = await setPasswordSure(computerId, url.id, password).catch((e: unknown) => e as Error);
       if (!ours()) return url.protected;
       if (r instanceof Error || !r.enabled || r.value.protected === false) {
-        passwordRefused.set(key, Date.now() + (passwordUnavailable(r) ? PASSWORD_LATER_MS : PASSWORD_AGAIN_MS));
+        const later = passwordUnavailable(r);
+        passwordRefused.set(key, Date.now() + (later ? PASSWORD_LATER_MS : PASSWORD_AGAIN_MS));
+        // (Not again for an Orgo that can't take one, nor one whose hosting is closed here.)
+        said.again = !later && (r instanceof Error || r.enabled);
         return url.protected;
       }
       passwordRefused.delete(key);
+      // (Shared first: the link has it now, whatever happens to the record.)
+      void sharePreviewPassword({ ws: wsId, app: name, site, url: url.url, password });
       keepSite(wsId, name, site, (x) => ({ ...x, passwordSet: { at: Date.now(), live } }));
       return true;
     },
     url.protected,
   );
+  return { on, ...(said.again && mode === "rotate" ? { again: true as const } : {}) };
 }
+
+/* ---------------- A new Preview password as each Preview deploy goes live ---------------- */
+
+/** How often a Preview deploy this Bops queued is read until it's live, and how long at most. */
+const WATCH_EVERY_MS = 10_000;
+const WATCH_FOR_MS = 20 * 60_000;
+/** A deploy that will never go live. */
+const ENDED = new Set(["failed", "cancelled", "superseded", "stopped"]);
+
+type PreviewWatch = { deploy: string; stop: () => void };
+const watching = (g.bopsPreviewWatches ??= new Map<string, PreviewWatch>());
+const watchBox = (g.bopsPreviewWatchMs ??= {});
+
+/**
+ * Watch a Preview deploy this Bops just queued (`deploy`, Orgo's answer to it: on site `site`'s Preview project
+ * `projectId` on `computerId`, whose link is `urlId`) until it goes live, then give the link a new password, once
+ * (passwordNow "rotate", shared as every set is). One watch a project, by its computer and project: a newer deploy's
+ * replaces an older one's (Orgo replaces a deploy still queued with a newer one, and only the newest goes live). Its
+ * project is read on its own every WATCH_EVERY_MS, for WATCH_FOR_MS at most (never the computer's list, which carries
+ * only its newest few deploys): live once its current deploy is this one (or, for a rollback, the release it puts back,
+ * `release`, with this one done). It stops with nothing set once this deploy failed, was stopped or replaced, another
+ * newer one is live, the app or the site is gone or lost its computer, its password was turned off, its link is gone
+ * or off, or another account's state came in (`ours`). A set Orgo didn't take just now (it didn't answer, a 5xx) is
+ * tried again at a later look, each wait twice the last, while this deploy is still the live one and the watch lasts.
+ *
+ * In memory only: one that dies with this process (Bops quit, the computer asleep) leaves that deploy with the
+ * password it had, which everyone with Your Apps at Write has already, and the next Preview deploy gets a new one.
+ */
+function watchPreview(o: { wsId: string; name: string; site: string; computerId: string; projectId: string; urlId: string; deploy: OrgoDeployment; release?: string; ours: () => boolean }) {
+  const key = `${o.computerId}/${o.projectId}`;
+  watching.get(key)?.stop();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const w: PreviewWatch = {
+    deploy: o.deploy.id,
+    stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      if (watching.get(key) === w) watching.delete(key);
+    },
+  };
+  watching.set(key, w);
+  const until = Date.now() + (watchBox.for ?? WATCH_FOR_MS);
+  const still = () => !stopped && o.ours();
+  /** One read of its project: "done" once it's set or never will be, "again" when Orgo didn't take the set just now, else "wait". */
+  const look = async (): Promise<"done" | "wait" | "again"> => {
+    const s = siteNow(o.wsId, o.name, o.site, o.computerId);
+    if (!still() || !s || s.passwordOff) return "done";
+    const r = await deploys.project(o.computerId, o.projectId).catch((e: unknown) => e as Error);
+    if (!still()) return "done";
+    if (r instanceof Error) return gone(r) ? "done" : "wait";
+    if (!r.enabled) return "done";
+    const p = r.value;
+    const mine = [...(p.deployments ?? []), ...(p.current ? [p.current] : [])].find((d) => d.id === o.deploy.id);
+    const current = p.current ?? null;
+    const at = (d: { created_at?: string } | null | undefined) => Date.parse(d?.created_at ?? "") || 0;
+    let live: string | null = null;
+    if (current?.id === o.deploy.id) live = current.id;
+    else if (o.release && current?.id === o.release && mine?.state === "succeeded") live = current.id;
+    if (!live) {
+      if (mine && ENDED.has(mine.state)) return "done";
+      // Another one is live that came after this one, and this one isn't still on its way: it never will be.
+      const going = mine?.state === "queued" || mine?.state === "running";
+      if (current && !going && at(current) >= at(mine ?? o.deploy)) return "done";
+      return "wait";
+    }
+    // Its link as Orgo lists it now: one gone or turned off since gets nothing.
+    const urls = await publicUrls.list(o.computerId).catch(() => null);
+    if (!still()) return "done";
+    if (!urls) return "wait";
+    if (!urls.enabled || !urls.value.enabled) return "done";
+    const url = (urls.value.public_urls ?? []).find((u) => u.id === o.urlId);
+    if (!url) return "done";
+    return (await passwordAsked(o.wsId, o.name, o.site, o.computerId, url, live, o.ours, "rotate")).again ? "again" : "done";
+  };
+  const every = watchBox.every ?? WATCH_EVERY_MS;
+  /** Sets Orgo didn't take in a row: each waits twice as long for the next look, up to 16 times WATCH_EVERY_MS. */
+  let misses = 0;
+  const next = (ms: number) => {
+    timer = setTimeout(() => {
+      // (What throws is the set itself, never a read: never tried again, so a link never gets one after another.)
+      void look()
+        .catch(() => "done" as const)
+        .then((r) => {
+          if (stopped) return;
+          if (r === "done" || Date.now() >= until) return w.stop();
+          misses = r === "again" ? misses + 1 : 0;
+          next(every * 2 ** Math.min(misses, 4));
+        });
+    }, ms);
+    timer.unref?.();
+  };
+  next(every);
+}
+
+/**
+ * A Preview deploy this Bops queued (`deploy`, Orgo's answer: a deploy, a rollback putting `release` back, a build for a
+ * new port), on site `site`'s Preview project and its link `url`: watched until it's live (watchPreview), unless that
+ * link can't have a password (an orgo-web from before passwords).
+ */
+function previewQueued(wsId: string, name: string, site: string, computerId: string, projectId: string, url: OrgoPublicUrl | undefined, deploy: OrgoDeployment | undefined, ours: () => boolean, release?: string) {
+  if (!url || typeof url.protected !== "boolean" || typeof deploy?.id !== "string" || !deploy.id) return;
+  watchPreview({ wsId, name, site, computerId, projectId, urlId: url.id, deploy, ...(release ? { release } : {}), ours });
+}
+
+/** Tests: how often and how long a Preview deploy is watched, the watches going now (by "<computer>/<project>": the deploy), and every one stopped. */
+export const previewWatchForTests = {
+  times: (t: { every?: number; for?: number }) => void Object.assign(watchBox, t),
+  now: () => new Map([...watching].map(([k, w]): [string, string] => [k, w.deploy])),
+  stopAll: () => {
+    for (const w of [...watching.values()]) w.stop();
+  },
+};
 
 /** When Bops last set a site's Preview password (PreviewSite.passwordAt), as kept now. */
 const passwordAtOf = (wsId: string, name: string, site: string) => {
@@ -1734,8 +2230,7 @@ async function passwordAnswer(computerId: string, url: OrgoPublicUrl, on: boolea
 
 /**
  * GET /api/hosted-apps/[name]/password: a site's Preview password and the cookie that opens its link (PreviewPassword),
- * as it should be first (passwordNow: set when it has none, a new one once another deploy went live). Nothing for a
- * site with no link yet.
+ * as it should be first (passwordNow "first": set when it has none). Nothing for a site with no link yet.
  */
 export async function previewPassword(wsId: string, name: string, site?: unknown): Promise<PreviewPassword> {
   const ours = sameState();
@@ -1757,35 +2252,58 @@ const PASSWORD_WORDS = {
  * POST /api/hosted-apps/[name]/password: a site's Preview password made new ("new": the link stays, a browser with
  * the old one asks again), or turned on (a new one) or off for that site, the owner's choice kept on its record.
  * Answers PreviewPassword. Refused while the app is being removed, for a site with no link yet, and where Orgo can't
- * put one on it.
+ * put one on it. The new one (or none, turned off) goes to Bops Cloud too, for the people at Write (sharePreviewPassword).
  */
 export async function changePreviewPassword(wsId: string, name: string, action: unknown, site?: unknown): Promise<PreviewPassword> {
   const ours = sameState();
+  const { h, url, on } = await setPreviewPassword(wsId, name, action, site, ours);
+  return passwordAnswer(h.computerId, url, on, passwordAtOf(wsId, name, h.site), ours);
+}
+
+/** What a Preview's password change says once it's done (an act or job of a co-owner's): never the password. */
+export const passwordSaid = (which: string, to: "new" | "on" | "off") =>
+  to === "off" ? `The preview of ${which} has no password now, so anyone with its link can open it.` : to === "on" ? `The preview of ${which} asks for a password again. It's in Your Apps.` : `The preview of ${which} has a new password. It's in Your Apps.`;
+
+/**
+ * changePreviewPassword's change alone: the site, its link, and whether it asks for one now. On a computer's runner
+ * whether it's off isn't written on the app's record (a computer never keeps that: cloud/computer-scope.ts): Bops Cloud
+ * keeps it as the job's end lands (cloud/turns.ts withPasswordOff), and until it's back here nothing sets one again (offHere).
+ */
+export async function setPreviewPassword(wsId: string, name: string, action: unknown, site: unknown, ours: () => boolean): Promise<{ h: SiteHosting; url: OrgoPublicUrl; on: boolean | undefined }> {
   if (action !== "new" && action !== "on" && action !== "off") throw new HostedAppError("What should happen to its password?", 400);
   notRemoving(wsId, name);
   const got = await previewLinkOf(wsId, name, ours, site);
   if (!got) throw new HostedAppError(PASSWORD_WORDS.none, 409);
   const { h, url, live } = got;
   if (typeof url.protected !== "boolean") throw new HostedAppError(PASSWORD_WORDS.cant, 409);
-  if (action === "new" && h.passwordOff) throw new HostedAppError(PASSWORD_WORDS.off, 409);
   const key = `${h.computerId}/${url.id}`;
+  if (action === "new" && (h.passwordOff || turnedOffHere(key))) throw new HostedAppError(PASSWORD_WORDS.off, 409);
   const on = await onePassword(
     key,
     async () => {
-      const r = await publicUrls
-        .setPassword(h.computerId, url.id, action === "off" ? null : newPassword())
-        .catch((e: unknown) =>
-          Promise.reject(
-            e instanceof OrgoError && e.status === 503 && e.code === "PASSWORD_UNAVAILABLE"
-              ? new HostedAppError(PASSWORD_WORDS.cant, 409)
-              : e instanceof OrgoError && e.status === 403
-                ? new HostedAppError(PASSWORD_WORDS.key, 403)
-                : refused(e),
-          ),
-        );
+      const password = action === "off" ? null : newPassword();
+      const r = await setPasswordSure(h.computerId, url.id, password).catch((e: unknown) =>
+        Promise.reject(
+          e instanceof OrgoError && e.status === 503 && e.code === "PASSWORD_UNAVAILABLE"
+            ? new HostedAppError(PASSWORD_WORDS.cant, 409)
+            : e instanceof OrgoError && e.status === 403
+              ? new HostedAppError(PASSWORD_WORDS.key, 403)
+              : refused(e),
+        ),
+      );
       held(ours);
       if (!r.enabled) throw new HostedAppError(r.why, 403);
       passwordRefused.delete(key);
+      // Shared as every set is (the new one, or none once it's off), so the people at Write have it at once.
+      void sharePreviewPassword({ ws: wsId, app: name, site: h.site, url: url.url, password });
+      if (onRunner()) {
+        if (action === "off") offHere.set(key, Date.now() + OFF_HERE_MS);
+        else {
+          offHere.delete(key);
+          keepSite(wsId, name, h.site, (x) => ({ ...x, passwordSet: { at: Date.now(), live } }));
+        }
+        return action !== "off";
+      }
       keepSite(wsId, name, h.site, ({ passwordOff: _off, passwordSet: _set, ...x }) => {
         void _off;
         void _set;
@@ -1795,7 +2313,7 @@ export async function changePreviewPassword(wsId: string, name: string, action: 
     },
     url.protected,
   );
-  return passwordAnswer(h.computerId, url, on, passwordAtOf(wsId, name, h.site), ours);
+  return { h, url, on };
 }
 
 /** Why Publish is refused for a site with no domain that never served (Published lives on its domains only). */
@@ -1819,7 +2337,11 @@ function domainReady(p: OrgoDeployProject | undefined, all: OrgoCustomDomain[]):
  * Preview serving another one since is refused (PREVIEW_MOVED), nothing sent. Its sign in variables are set to
  * its domain when it has none of them (never one the user set).
  */
-export async function promoteApp(wsId: string, name: string, opts: { site?: unknown; at?: unknown; ours?: () => boolean } = {}): Promise<{ app: HostedApp; promoted: { site: string; at: string; domain: string | null }[]; said?: string }> {
+export async function promoteApp(
+  wsId: string,
+  name: string,
+  opts: { site?: unknown; at?: unknown; ours?: () => boolean } = {},
+): Promise<{ app: HostedApp; promoted: { site: string; at: string; domain: string | null }[]; said?: string; github?: { repo: string; branch: string } }> {
   const ours = opts.ours ?? sameState();
   if (!workspace(wsId)) throw new HostedAppError("That workspace is gone.", 404);
   const h = isRepoName(name) ? hostingOf(wsId, name) : undefined;
@@ -1833,8 +2355,10 @@ export async function promoteApp(wsId: string, name: string, opts: { site?: unkn
     const why = await closedHere();
     held(ours);
     if (why) throw new HostedAppError(why, 403);
+    // Production on GitHub (AppHosting.github): what the Preview serves goes there (github-mirror.ts), not to Orgo.
+    if (now.github) return publishToGithub(wsId, name, now, opts.at, opts.site, ours);
     const sites = opts.site !== undefined ? [siteIn(now, name, opts.site).site] : sitesOf(now, name).map((x) => x.site);
-    const read = await previewsOf(wsId, name, now, (c) => projectsNow(c, ours).catch(() => null), (c) => urlsNow(c, ours).then((x) => x.urls, () => null), ours);
+    const read = await previewsOf(wsId, name, now, (c) => orNull(projectsNow(c, ours)), (c) => urlsNow(c, ours).then((x) => x.urls, () => null), ours);
     held(ours);
     if (!read) throw new HostedAppError("Couldn't read its preview just now. Try again in a minute.", 502);
     const plan = sites.map((site) => ({ site, at: read.previews.get(site)?.serving ?? null }));
@@ -1849,7 +2373,13 @@ export async function promoteApp(wsId: string, name: string, opts: { site?: unkn
     let app: HostedApp | undefined;
     for (const x of ready) {
       try {
-        const prod = await ensureProd(wsId, name, siteIn(hostingOf(wsId, name) ?? now, name, x.site), ours);
+        // (A site with no Published project has no domain on its port and never served: none is made for a Publish refused.)
+        const found = await prodIfAny(wsId, name, siteIn(hostingOf(wsId, name) ?? now, name, x.site), ours);
+        if (all && !found.projectId) {
+          noDomain.push(x.site);
+          continue;
+        }
+        const prod = await ensureProd(wsId, name, found, ours);
         const p = (await projectsNow(prod.computerId, ours)).find((y) => y.id === prod.projectId);
         if (all && !domainReady(p, all)) {
           noDomain.push(x.site);
@@ -1879,6 +2409,265 @@ export async function promoteApp(wsId: string, name: string, opts: { site?: unkn
   });
 }
 
+/** A Mirror's refusal as the app's own (its words, status and code). */
+const asAppError = (e: unknown) => (e instanceof MirrorError ? new HostedAppError(e.message, e.status, e.extra) : e);
+
+/** The GitHub setting as `cfg` ran with is still the app's (nothing changed or linked it meanwhile): only then is its point kept. */
+const sameMirror = (h: AppHosting | undefined, cfg: NonNullable<AppHosting["github"]>) =>
+  !!h?.github &&
+  h.github.repo === cfg.repo &&
+  h.github.branch === cfg.branch &&
+  h.github.path === cfg.path &&
+  (h.github.keep ?? []).join("\n") === (cfg.keep ?? []).join("\n") &&
+  h.github.last?.sha === cfg.last?.sha &&
+  h.github.last?.ingot === cfg.last?.ingot;
+
+/**
+ * Publish an app whose production is on GitHub: the changeset its Preview serves, carried to GitHub
+ * (github-mirror.ts mirrorPublish), and where the two are the same now kept for the next one. One folder for the
+ * app: an app with more sites has none (setGithubMirror), so a site named is the app's own or refused.
+ */
+async function publishToGithub(wsId: string, name: string, now: AppHosting, at: unknown, site: unknown, ours: () => boolean) {
+  const cfg = now.github!;
+  if (site !== undefined && site !== name) throw new HostedAppError(`${name} publishes to GitHub as one app: publish it, not one of its sites.`, 409);
+  const read = await previewsOf(wsId, name, now, (c) => orNull(projectsNow(c, ours)), (c) => urlsNow(c, ours).then((x) => x.urls, () => null), ours);
+  held(ours);
+  if (!read) throw new HostedAppError("Couldn't read its preview just now. Try again in a minute.", 502);
+  const serving = read.previews.get(name)?.serving ?? null;
+  if (!serving) throw new HostedAppError("The preview isn't live yet. Deploy a preview first.", 409, { code: "NO_PREVIEW" });
+  if (typeof at === "string" && at !== serving) throw new HostedAppError("The preview changed since you looked. Look again.", 409, { code: "PREVIEW_MOVED" });
+  const done = await mirrorPublish(wsId, name, serving, cfg, authorOf(undefined)).catch((e) => {
+    // GitHub's changes came into Ingot before it failed: that much is kept (the point moves to them), still ours.
+    const last = e instanceof MirrorError ? (e.extra?.last as NonNullable<AppHosting["github"]>["last"] | undefined) : undefined;
+    if (last && ours()) keepHosting(wsId, name, (h) => (h?.github && sameMirror(h, cfg) ? { ...h, github: { ...h.github, last } } : h));
+    if (e instanceof MirrorError && e.extra) delete e.extra.last;
+    throw asAppError(e);
+  });
+  held(ours);
+  keepHosting(wsId, name, (h) => (h?.github && sameMirror(h, cfg) ? { ...h, github: { ...h.github, last: done.last } } : h));
+  return { app: await appNow(wsId, name, ours), promoted: [{ site: name, at: serving, domain: null }], said: done.said, github: { repo: cfg.repo, branch: cfg.branch } };
+}
+
+/**
+ * Set where an app's production is on GitHub (null: back to Publish on Orgo). Only the owner, from the Bops window,
+ * never while it's being published. A new repo, branch or folder needs linking again (its point goes); the same
+ * ones keep it. Not for an app with more sites (one folder is one app).
+ */
+export async function setGithubMirror(wsId: string, name: string, v: unknown): Promise<{ app: HostedApp }> {
+  const h = isRepoName(name) ? hostingOf(wsId, name) : undefined;
+  if (!h) throw new HostedAppError(NO_APP, 404);
+  const ours = sameState();
+  return withApp(wsId, name, "deploy", async () => {
+    if (v === null)
+      keepHosting(wsId, name, (x) => {
+        if (!x) return x;
+        const rest = { ...x };
+        delete rest.github;
+        return rest;
+      });
+    else {
+      const c = cleanGithubMirror(v);
+      if ("why" in c) throw new HostedAppError(c.why, 400);
+      if (hostingOf(wsId, name)?.sites?.length) throw new HostedAppError(`${name} runs more than one site, and one GitHub folder is one app. Publish it on Orgo.`, 409);
+      keepHosting(wsId, name, (x) => {
+        if (!x) return x;
+        const was = x.github;
+        // The same folder, with every path it left alone still left alone (more is fine): its point holds. Else Link again.
+        // (The rule Bops Cloud keeps an Admin's setting by too: cloud/github-config.ts keepsPoint.)
+        return { ...x, github: { ...c.ok, ...(keepsPoint(was, c.ok) && was?.last ? { last: was.last } : {}) } };
+      });
+    }
+    return { app: await appNow(wsId, name, ours) };
+  });
+}
+
+/**
+ * Link, or Bring in GitHub's changes, of an app (under withApp: nothing else under way on it), one way for everyone who
+ * may: the owner's own window (linkGithubMirror, pullGithubMirror), the owner's Mac for an Admin or a Member with App
+ * secrets (lib/server/member-acts.ts), and the app's own computer for one, the owner's Mac on or off (githubJob). Link
+ * (github-mirror.ts linkAndSay): GitHub has no file Ingot lacks or has otherwise; Bring in (mirrorPull): GitHub's version
+ * wins where both changed a file, Ingot's commit by `author`. Its point (github.last) is kept only while the setting it ran
+ * with is still the app's (sameMirror), the one change a computer's runner may make to it (cloud/computer-scope.ts).
+ */
+async function githubNow(wsId: string, name: string, act: "githubLink" | "githubPull", author: string): Promise<string> {
+  const cfg = hostingOf(wsId, name)?.github;
+  if (!cfg) throw new HostedAppError("Set where it lives on GitHub first.", 409, { code: "NOT_SET" });
+  const done = await (act === "githubLink" ? linkAndSay(wsId, name, cfg) : mirrorPull(wsId, name, cfg, author)).catch((e) => {
+    throw asAppError(e);
+  });
+  keepHosting(wsId, name, (x) => (x?.github && sameMirror(x, cfg) ? { ...x, github: { ...x.github, last: done.last } } : x));
+  return done.said;
+}
+
+/** Ingot's author for a person's GitHub act done by this Mac (X-Ingot-Author: "<who> via <the owner>"); a computer's are its token's. */
+export const personAuthor = (name: string) => `bops; ${name.replace(/[\u0000-\u001f\u007f;]+/g, " ").trim().slice(0, 80) || "Bops"}`;
+
+/** Link an app to its GitHub folder as both are now (github-mirror.ts linkAndSay: GitHub has nothing Ingot lacks or has otherwise). */
+export async function linkGithubMirror(wsId: string, name: string): Promise<{ app: HostedApp; said: string }> {
+  const h = isRepoName(name) ? hostingOf(wsId, name) : undefined;
+  if (!h) throw new HostedAppError(NO_APP, 404);
+  const ours = sameState();
+  return withApp(wsId, name, "deploy", async () => {
+    const said = await githubNow(wsId, name, "githubLink", authorOf(undefined));
+    return { app: await appNow(wsId, name, ours), said };
+  });
+}
+
+/** Bring in GitHub's changes (github-mirror.ts mirrorPull), GitHub's version winning where both changed a file: the owner's word, from the Bops window; or a member's, as `author`. */
+export async function pullGithubMirror(wsId: string, name: string, author = authorOf(undefined)): Promise<{ app: HostedApp; said: string }> {
+  const h = isRepoName(name) ? hostingOf(wsId, name) : undefined;
+  if (!h) throw new HostedAppError(NO_APP, 404);
+  const ours = sameState();
+  return withApp(wsId, name, "deploy", async () => {
+    const said = await githubNow(wsId, name, "githubPull", author);
+    return { app: await appNow(wsId, name, ours), said };
+  });
+}
+
+/** Whether a bot of workspace `wsId` on this computer was given the GitHub key (Bot.keys): the only way Orgo's broker lets it call GitHub. */
+const githubKeyHere = (wsId: string) => {
+  const here = (process.env.BOPS_RUNNER_COMPUTER ?? "").toLowerCase();
+  return getState().bots.some((b) => workspaceOf(b) === wsId && b.runsOn !== "mac" && (workBot(b, getState().bots).computerId ?? "").toLowerCase() === here && !!b.keys?.includes(GITHUB_KEY));
+};
+
+/**
+ * An app's GitHub job (cloud/turns.ts takeAppJob: Link, or Bring in GitHub's changes), asked by `by` from a shared
+ * workspace's Your Apps and checked by Bops Cloud, done on the app's own computer by its runner (lib/server/runner-chat.ts),
+ * with the owner's Mac on or off: Ingot with this computer's token, GitHub with its own sign in through Orgo's broker
+ * (the key never here). Only an app whose home is this computer (onThisComputer), with a bot of the workspace on it given
+ * the GitHub key (else said, before anything is read). How it went in words, for Your Apps and the bot's chat; never
+ * throws. It reads nothing more of the app after (appNow: some of Orgo's reads take no computer's sign in).
+ */
+export async function githubJob(botId: string, job: { act: "githubLink" | "githubPull"; app: string }, by: string): Promise<{ ok: boolean; said: string }> {
+  const b = bot(botId);
+  if (!b) return { ok: false, said: "That bot is gone." };
+  const wsId = workspaceOf(b);
+  const name = job.app;
+  try {
+    if (!isRepoName(name) || !hostingOf(wsId, name)) throw new HostedAppError(NO_APP, 404);
+    onThisComputer(wsId, name);
+    if (onRunner() && !githubKeyHere(wsId)) return { ok: false, said: `${b.name} has no GitHub key on this computer, so nothing was read from GitHub. Give it the GitHub key in Keys, then try again.` };
+    const said = await withApp(wsId, name, "deploy", () => githubNow(wsId, name, job.act, personAuthor(by)));
+    return { ok: true, said };
+  } catch (e) {
+    if (e instanceof HostedAppError || e instanceof MirrorError || e instanceof IngotError) return { ok: false, said: /[.!?]$/.test(e.message) ? e.message : `${e.message}.` };
+    console.warn(`[hosted-apps] github job ${name}: ${(e as Error).message}`);
+    return { ok: false, said: "That didn't go. Try again." };
+  }
+}
+
+/** What a job of a kind this Bops doesn't do says (one a newer Bops Cloud owes it): nothing was done. */
+export const APP_JOB_UNKNOWN = "This computer's Bops doesn't know how to do that yet.";
+
+/** A job's words, plain: one line, dashes made commas (as lib/server/member-acts.ts says the page's own), ending in a stop. */
+const jobSaid = (m: string) => {
+  const t = m.replace(/(\d)\s*[–—]\s*(\d)/g, "$1 to $2").replace(/\s*[—–]\s*/g, ", ").replace(/\s+/g, " ").trim();
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+};
+/** What a job says when it went, with what it said along the way (a new Preview link, a domain Orgo kept). */
+const went = (line: string, more?: string) => (more ? `${line} ${jobSaid(more)}` : line);
+
+/**
+ * A job a member asked of an app's own computer from a shared workspace's Your Apps (cloud/turns.ts takeAppJob; Bops
+ * Cloud checked who may, and owes it only to this computer's runner at CLOUD_ALL_MIN_VERSION), done here by its runner
+ * (lib/server/runner-chat.ts runnerJob) as the owner's Mac does a member's act (lib/server/member-acts.ts appEvent), with
+ * the owner's Mac on or off: Update preview and Restore (a deploy to the Preview), Publish (what the Preview serves, or to
+ * GitHub with a bot of the workspace on this computer given the GitHub key), Go back (on the Preview, or an Admin's on
+ * Published), a Preview's settings, a domain of the workspace's own (Orgo checks it's one this computer may use), and
+ * the removes: the app (removeHere), one of its sites (removeSiteHere), or a left over (by the name members see, never an
+ * id); and what only the owner and a co-owner do: a Preview's password made new, on or off (never said in words), the
+ * app put back as it was at a changeset (restoreApp, the new changeset in their name), and what Published serves built
+ * again with its variables (reapplyApp). A GitHub job is githubJob's. Only an app whose home is this computer (onThisComputer). A kind this Bops doesn't
+ * know does nothing, said. How it went in words, for Your Apps and the bot's chat, with what a remove took off the web
+ * (`removed`) for Bops Cloud to drop from the state, and the domain a domain job pointed (`domain`), by name; never throws.
+ */
+export async function appJob(botId: string, job: AppJob, by: string): Promise<{ ok: boolean; said: string; removed?: "app" | "site"; domain?: string }> {
+  if (!job || !(APP_JOB_KINDS as readonly string[]).includes(job.act)) return { ok: false, said: APP_JOB_UNKNOWN };
+  if (job.act === "githubLink" || job.act === "githubPull") return githubJob(botId, job, by);
+  const b = bot(botId);
+  if (!b) return { ok: false, said: "That bot is gone." };
+  const wsId = workspaceOf(b);
+  const name = job.app;
+  const site = "site" in job && typeof job.site === "string" && job.site && job.site !== name ? job.site : undefined;
+  const which = site ? `${site} of ${name}` : name;
+  try {
+    if (!isRepoName(name) || !hostingOf(wsId, name)) throw new HostedAppError(NO_APP, 404);
+    onThisComputer(wsId, name);
+    switch (job.act) {
+      case "deploy": {
+        if (job.env !== "prod") {
+          const r = await deployApp(wsId, name, { ...(job.at ? { at: job.at } : {}), ...(site ? { site } : {}), env: "preview" });
+          return { ok: true, said: went(job.at ? `Putting ${short(job.at)} of ${which} on its preview.` : `Deploying ${which} to its preview.`, r.said) };
+        }
+        // Publish to GitHub from here: only with a bot of the workspace on this computer given the GitHub key (Orgo's broker calls it for that bot alone).
+        if (onRunner() && hostingOf(wsId, name)?.github && !githubKeyHere(wsId))
+          return { ok: false, said: `${b.name} has no GitHub key on this computer, so ${name} wasn't sent to GitHub. Give it the GitHub key in Keys, then try again.` };
+        const p = await promoteApp(wsId, name, job.at ? { site: site ?? name, at: job.at } : site ? { site } : {});
+        if (p.github) return { ok: true, said: went(`Sent what ${name}'s preview serves to GitHub ${p.github.repo}, ${p.github.branch}.`, p.said) };
+        return { ok: true, said: went(`Publishing ${p.promoted.map((x) => x.site).join(" and ") || which}, what its preview serves.`, p.said) };
+      }
+      case "rollback": {
+        const prod = job.env === "prod";
+        await rollbackApp(wsId, name, job.deployment, site, prod ? undefined : "preview").catch((e: unknown) =>
+          // (Not one of the Preview's deploys: Published's, which only the owner or an Admin rolls back.)
+          Promise.reject(!prod && e instanceof HostedAppError && e.status === 404 && /recent deploys/.test(e.message) ? new HostedAppError(`Members roll back its preview only. Ask ${ownerName()} to roll back what's published.`, 404) : e),
+        );
+        return { ok: true, said: prod ? `Going back to an earlier deploy of ${which} on Published.` : `Going back to an earlier deploy of ${which} on its preview.` };
+      }
+      case "settings": {
+        const r = await changeSettings(wsId, name, { port: job.port, install: job.install, build: job.build, start: job.start, health: job.health }, site, "preview");
+        return { ok: true, said: went(`Changed the settings of ${which}'s preview.`, r.said) };
+      }
+      case "domain": {
+        const got = await connectDomain(wsId, name, { zone: job.zone, ...(job.subdomain ? { subdomain: job.subdomain } : {}) }, site);
+        const d = got.domain?.domain;
+        return { ok: true, said: went(d ? `Pointed ${d} at ${which}.` : `Pointed a domain at ${which}.`, got.error), ...(d ? { domain: d } : {}) };
+      }
+      case "remove": {
+        const r = await removeHere(wsId, name);
+        return { ok: true, said: went(`${name} is off the web.`, r.said), removed: "app" };
+      }
+      case "removeSite": {
+        const r = await removeSiteHere(wsId, name, job.site);
+        return { ok: true, said: went(`${r.removed} is off the web.`, r.said), removed: "site" };
+      }
+      case "removeLeftOver": {
+        const id = await leftOverNamed(wsId, name, job.leftOver);
+        if (!id) return { ok: false, said: `${job.leftOver} isn't left over on its computer any more.` };
+        await removeLeftOver(wsId, name, id);
+        return { ok: true, said: `Removed the left over ${job.leftOver}.` };
+      }
+      case "password": {
+        await setPreviewPassword(wsId, name, job.to, site, sameState());
+        return { ok: true, said: passwordSaid(which, job.to) };
+      }
+      case "restore":
+        return { ok: true, said: jobSaid((await restoreApp(wsId, name, job.to, personAuthor(by))).said) };
+      case "reapply":
+        await reapplyApp(wsId, name, site ? { site } : {});
+        return { ok: true, said: `Building what ${which} has published again, with its variables as they are now.` };
+    }
+  } catch (e) {
+    // Orgo doesn't take this computer's own sign in for it yet (an orgo-web before E8).
+    if (e instanceof HostedAppError && e.extra?.code === "COMPUTER_KEY" && e.message === `${OFF_FOR_COMPUTER}.`) return { ok: false, said: NOT_FOR_COMPUTER_YET };
+    if (e instanceof HostedAppError || e instanceof IngotError || e instanceof MirrorError) return { ok: false, said: jobSaid(e.message) };
+    console.warn(`[hosted-apps] ${job.act} job ${name}: ${(e as Error)?.message ?? e}`);
+    return { ok: false, said: "That didn't go. Try again." };
+  }
+  return { ok: false, said: APP_JOB_UNKNOWN };
+}
+
+/** One of an app's left overs on its computer by the name members see it by (AppForMembers.leftOver): its id, or null when it's none now. */
+async function leftOverNamed(wsId: string, name: string, leftOver: string): Promise<string | null> {
+  const ours = sameState();
+  const h = hostingOf(wsId, name);
+  if (!h || h.lost) return null;
+  const repo = ingotRepo(wsId, name);
+  const list = await projectsNow(h.computerId, ours);
+  const { urls } = await urlsNow(h.computerId, ours);
+  return leftOversOf(h, name, repo, list, urls, placesOf(h, name, repo, list, urls)).find((l) => l.name === leftOver)?.id ?? null;
+}
+
 /** A site's Published address: https://<the first active domain on its port>, or null. */
 const firstDomain = (all: OrgoCustomDomain[], port: unknown): string | null => {
   const d = typeof port === "number" ? all.find((x) => x.target_port === port && x.status === "active") : undefined;
@@ -1900,7 +2689,7 @@ export async function reapplyApp(wsId: string, name: string, opts: { site?: unkn
 
 /**
  * POST /api/hosted-apps/[name] "preview" { site?, label? } (the owner's, in the window only): a site's Preview
- * made now, its link before any deploy (after its Published project), with `label` when the owner chose its name
+ * made now, its link before any deploy (no Published project made for it), with `label` when the owner chose its name
  * ahead (12 lowercase letters and digits, the first a letter: one they registered in Google sign in already).
  * Once a site has its Preview, its name never changes: another name is refused. Answers the app, and the link.
  */
@@ -1915,7 +2704,7 @@ export async function makePreview(wsId: string, name: string, ask: { site?: unkn
   return withApp(wsId, name, "deploy", async () => {
     const kept = await homeFor(wsId, name, {}, ours);
     const now = stillOn(wsId, name, kept);
-    const prod = await ensureProd(wsId, name, siteIn(now, name, ask.site), ours);
+    const prod = await prodIfAny(wsId, name, siteIn(now, name, ask.site), ours);
     const pv = await ensurePreview(wsId, name, prod, ours, given ? { given } : {});
     keepHosting(wsId, name, (x) => x && { ...x, queuedAt: Date.now() });
     return { app: await appNow(wsId, name, ours), url: pv.url.url, ...(pv.said ? { said: pv.said } : {}) };
@@ -1975,7 +2764,7 @@ export async function removeLeftOver(wsId: string, name: string, project: unknow
       held(ours);
       if (r instanceof Error && !(r instanceof OrgoError && r.status === 404)) throw refused(r);
     } else {
-      await takeDown(wsId, { botId: now.botId, computerId: now.computerId, projectId: x.id, site: name }, ours);
+      await takeDown(wsId, name, { botId: now.botId, computerId: now.computerId, projectId: x.id, site: name }, ours);
       // (A link Bops made for it, which its project doesn't own, goes with it.)
       const u = urls.find((y) => y.label === x.name);
       if (u) await publicUrls.remove(now.computerId, u.id).catch(() => null);
@@ -2041,6 +2830,8 @@ async function projectOf(wsId: string, name: string, ours: () => boolean, site?:
   const p = await deploys.project(h.computerId, id).catch((e: unknown) => Promise.reject(refused(e)));
   held(ours);
   if (!p.enabled) throw new HostedAppError(p.why, 403);
+  // (Its record's, with the list unread: only when it's of the app's own repo, as prodIn's are. A record may name another's: takeDown.)
+  if (!list && repo && !ofRepo(p.value, repo)) return null;
   return { h: { ...h, projectId: id }, p: p.value };
 }
 
@@ -2058,6 +2849,14 @@ const deployOf = (d: OrgoDeployment): AppDeploy => ({
   canRollback: !!d.can_rollback && d.state === "succeeded",
 });
 
+/** What a project gets from Keys, as orgo-web names it (names only; anything else it sent is dropped). */
+const keyedOf = (v: unknown[]): AppKeyed[] =>
+  v.flatMap((x) => {
+    const { name, key, from, missing } = (x ?? {}) as Record<string, unknown>;
+    if (typeof name !== "string" || !ENV_NAME.test(name) || typeof key !== "string" || !key || (from !== "app" && from !== "workspace")) return [];
+    return [{ name, key, from, ...(missing === true ? { missing: true as const } : {}) }];
+  });
+
 /** A project's settings as the window shows them; `url`: its address (a Preview's link; Published's first active domain, or null). */
 const settingsOf = (p: OrgoDeployProject, url: string | null): AppSettingsAnswer => ({
   url,
@@ -2069,6 +2868,7 @@ const settingsOf = (p: OrgoDeployProject, url: string | null): AppSettingsAnswer
     ...(typeof p.health_path === "string" ? { health: p.health_path } : {}),
   },
   env: [...new Set((p.env_keys ?? []).filter((k) => typeof k === "string"))].sort(),
+  ...(Array.isArray(p.env_from_keys) ? { keyed: keyedOf(p.env_from_keys) } : {}),
   deploys: [...(p.deployments ?? [])]
     .sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0))
     .slice(0, DEPLOYS_SHOWN)
@@ -2090,7 +2890,8 @@ export async function appSettings(wsId: string, name: string, site?: unknown, en
     return { url: null, settings: null, env: [], deploys: [], prodEnv: envNames(prod?.p) };
   }
   const got = await projectOf(wsId, name, ours, site);
-  if (!got) return { url: null, settings: null, env: [], deploys: [] };
+  // (No Published yet: the settings saved for it, if any.)
+  if (!got) return keptSettingsAnswer(isRepoName(name) ? hostingAt(wsId, name, site)?.settings : undefined);
   return settingsOf(got.p, await publishedAt(got.h.computerId, got.p.port));
 }
 
@@ -2195,10 +2996,10 @@ export async function changeSettings(
 }
 
 /**
- * Settings saved before a site's first deploy (with nothing else under way on the app: withApp): its deploy
- * project made now on the app's computer (nothing deployed) and changed, so its first build has them (a
- * second site from the same repo is started its own way). One made meanwhile, by a deploy sent as they were,
- * is changed the same. An app whose computer is gone has nowhere to keep them until it has a new home.
+ * Published's settings saved before it has a project (with nothing else under way on the app: withApp): kept on the
+ * site's record (AppHosting.settings) until Published is first needed, which is made with them (ensureProd), as its
+ * Preview is while there's none (ensurePreview). A project made meanwhile, by a Publish sent as they were, is changed
+ * instead. An app whose computer is gone has them refused until it has a new home, as ever.
  */
 async function firstSettings(wsId: string, name: string, site: unknown, patch: Parameters<typeof deploys.change>[2], ours: () => boolean): Promise<AppSettingsAnswer> {
   const h = hostingAt(wsId, name, site);
@@ -2207,16 +3008,38 @@ async function firstSettings(wsId: string, name: string, site: unknown, patch: P
   const why = await closedHere();
   held(ours);
   if (why) throw new HostedAppError(why, 403);
-  const made = await ensureProd(wsId, name, h, ours);
-  const r = await deploys.change(made.computerId, made.projectId, patch).catch((e: unknown) => Promise.reject(settingsRefused(e)));
-  held(ours);
-  if (!r.enabled) throw new HostedAppError(r.why, 403);
-  return settingsOf(r.value, null);
+  const found = await prodIfAny(wsId, name, h, ours);
+  if (found.projectId) {
+    const r = await deploys.change(found.computerId, found.projectId, patch).catch((e: unknown) => Promise.reject(settingsRefused(e)));
+    held(ours);
+    if (!r.enabled) throw new HostedAppError(r.why, 403);
+    return settingsOf(r.value, null);
+  }
+  // A port something on its computer serves already (a project, a public URL or a custom domain's), as Orgo refuses one
+  // for a project: said now, as it would be with Published made, never found only as Published is made (ensureProd).
+  if (typeof patch.port === "number" && patch.port !== h.settings?.port) {
+    const [projects, { urls }, taken] = await Promise.all([projectsNow(h.computerId, ours), urlsNow(h.computerId, ours), domainPorts(h.computerId)]);
+    held(ours);
+    const port = patch.port;
+    if (taken.includes(port) || projects.some((x) => x.port === port) || urls.some((u) => u.port === port)) throw new HostedAppError("Another app on this computer uses that port. Pick another.", 409, { field: "port" });
+  }
+  const was = hostingAt(wsId, name, site)?.settings ?? {};
+  const next: SiteSettings = { ...was, ...patch };
+  keepSite(wsId, name, h.site, (x) => ({ ...x, settings: next }));
+  return keptSettingsAnswer(next);
 }
+
+/** Published's settings as the window reads them while it has no project yet: the ones saved for it (AppHosting.settings), nothing deployed. */
+const keptSettingsAnswer = (k: SiteSettings | undefined): AppSettingsAnswer => ({
+  url: null,
+  settings: k && Object.keys(k).length ? { port: k.port ?? null, install: k.install_cmd ?? null, build: k.build_cmd ?? null, start: k.start_cmd ?? null, ...(k.health_path !== undefined ? { health: k.health_path } : {}) } : null,
+  env: [],
+  deploys: [],
+});
 
 /**
  * Settings changed on a site's Preview project (its own: Published's stay as they are; it has no domains to move),
- * made first when it has none (after Published's), with nothing else under way on the app.
+ * made first when it has none (never a Published project for it), with nothing else under way on the app.
  */
 async function previewSettings(wsId: string, name: string, site: unknown, patch: Parameters<typeof deploys.change>[2], ours: () => boolean): Promise<AppSettingsAnswer> {
   const got = await previewOf(wsId, name, ours, site);
@@ -2224,13 +3047,17 @@ async function previewSettings(wsId: string, name: string, site: unknown, patch:
   const r = await deploys.change(project.computerId, project.id, patch).catch((e: unknown) => Promise.reject(settingsRefused(e)));
   held(ours);
   if (!r.enabled) throw new HostedAppError(r.why, 403);
+  // A new port builds its live release again: that build, when Orgo says it's on its way, gets a new password once it's live (watchPreview).
+  const built = got ? newest(r.value) : undefined;
+  if (got && built && built.id !== newest(got.p)?.id && (built.state === "queued" || built.state === "running"))
+    previewQueued(wsId, name, got.h.site, got.h.computerId, got.p.id, got.link, built, ours);
   return { ...settingsOf(r.value, project.url), prodEnv: envNames(got?.prod) };
 }
 
 /**
  * A site's Preview made before its first deploy (its settings or variables saved first, with nothing else under
- * way on the app: withApp), after Published's (ensureProd); one made meanwhile is the one. `env`: the user's
- * variables to make it with (on top of the sign in seeds).
+ * way on the app: withApp), with no Published project made for it (prodIfAny); one made meanwhile is the one. `env`:
+ * the user's variables to make it with (on top of the sign in seeds).
  */
 async function firstPreview(wsId: string, name: string, site: unknown, ours: () => boolean, env?: Record<string, string>): Promise<{ computerId: string; id: string; url: string | null; made: boolean }> {
   const h = hostingAt(wsId, name, site);
@@ -2239,7 +3066,7 @@ async function firstPreview(wsId: string, name: string, site: unknown, ours: () 
   const why = await closedHere();
   held(ours);
   if (why) throw new HostedAppError(why, 403);
-  const prod = await ensureProd(wsId, name, h, ours);
+  const prod = await prodIfAny(wsId, name, h, ours);
   const pv = await ensurePreview(wsId, name, prod, ours, env ? { env } : {});
   if (pv.made) keepHosting(wsId, name, (x) => x && { ...x, queuedAt: Date.now() });
   return { computerId: prod.computerId, id: pv.project.id, url: pv.url.url, made: pv.made };
@@ -2296,9 +3123,10 @@ async function envOn(computerId: string, projectId: string, out: Record<string, 
 }
 
 /**
- * Variables saved before a site's first deploy (with nothing else under way on the app: withApp): its
- * deploy project made now on the app's computer, with them (a removal of one it doesn't have yet is nothing
- * to send), so the first build has them. One made meanwhile, by a deploy sent as they were, gets them as any
+ * Published's variables saved before it has a project (with nothing else under way on the app: withApp): its
+ * Published project made now on the app's computer, with them (a removal of one it doesn't have yet is nothing
+ * to send), so its first build has them. Orgo keeps a variable only on a project, and never says one back, so
+ * these are a first need of Published (ensureProd), as Publish and a domain are; settings never are (firstSettings). One made meanwhile, by a deploy sent as they were, gets them as any
  * does. An app whose computer is gone has nowhere to keep them until it has a new home. Answers the names
  * Orgo keeps.
  */
@@ -2339,7 +3167,8 @@ export async function rollbackApp(wsId: string, name: string, deployment: unknow
   if (typeof deployment !== "string" || !/^[\w-]{1,80}$/.test(deployment)) throw new HostedAppError("That isn't one of its deploys.", 400);
   const ours = sameState();
   const preview = appEnvOf(env) === "preview";
-  const got = preview ? await previewOf(wsId, name, ours, site) : await projectOf(wsId, name, ours, site);
+  const pv = preview ? await previewOf(wsId, name, ours, site) : null;
+  const got = preview ? pv : await projectOf(wsId, name, ours, site);
   if (!got) throw new HostedAppError("It hasn't been deployed yet.", 409);
   const d = (got.p.deployments ?? []).find((x) => x.id === deployment);
   if (!d) throw new HostedAppError("That isn't one of its recent deploys.", 404);
@@ -2351,6 +3180,8 @@ export async function rollbackApp(wsId: string, name: string, deployment: unknow
   if (!r.enabled) throw new HostedAppError(r.why, 403);
   // (The Preview's rollback: the app as Orgo has it now, the rollback queued there; Published's, as a deploy's answer.)
   if (preview) {
+    // Its link gets a new password once the release it puts back is live, as for any Preview deploy (watchPreview).
+    if (pv?.link) previewQueued(wsId, name, pv.h.site, pv.h.computerId, pv.p.id, pv.link, r.value, ours, deployment);
     keepHosting(wsId, name, (x) => x && { ...x, queuedAt: Date.now() });
     return { app: await appNow(wsId, name, ours) };
   }
@@ -2412,6 +3243,11 @@ type Target = {
   port: number | null;
   /** The workspace's bought domains, when they were read for it. */
   bought?: OrgoBoughtList;
+  /**
+   * The workspace's bought domains its computer may use, as the computer's own list says them (owned_domains): what a
+   * computer's runner goes by, as Orgo never lists the workspace's bought domains to a computer's own sign in.
+   */
+  owned?: { id: string; domain: string }[];
   all: OrgoCustomDomain[];
   mine: OrgoCustomDomain[];
   zones: Map<string, string>;
@@ -2463,7 +3299,8 @@ async function appTarget(wsId: string, name: string, ours: () => boolean, site?:
   // when custom domains are open to this account; else the workspace's own list does.
   let owned = list.owned_domains;
   let bought: OrgoBoughtList | undefined;
-  if (!owned && project && mine.some((d) => d.managed)) {
+  // (Never on a computer's runner: its own list is all Orgo tells it.)
+  if (!owned && project && mine.some((d) => d.managed) && !onRunner()) {
     bought = (await domains.bought(project).catch(() => null)) ?? undefined;
     owned = bought?.domains?.filter((d) => d.status === "active").map(({ id, domain }) => ({ id, domain }));
     held(ours);
@@ -2480,7 +3317,7 @@ async function appTarget(wsId: string, name: string, ours: () => boolean, site?:
     zoneOf.set(d.id, z.id.toLowerCase());
   }
   // (Its address: its first active domain, never the orgo.dev name its project may have.)
-  return { h, project, url: firstDomain(all, port), port, bought, all, mine, zones, zoneOf };
+  return { h, project, url: firstDomain(all, port), port, bought, ...(list.owned_domains ? { owned: list.owned_domains } : {}), all, mine, zones, zoneOf };
 }
 
 /**
@@ -2593,10 +3430,12 @@ async function domainsNow(wsId: string, name: string, ours: () => boolean, site?
   const t = await appTarget(wsId, name, ours, site);
   held(ours);
   if (!t) return { url: null, domains: [], zones: [] };
-  const boughtList = t.bought ? Promise.resolve(t.bought) : t.zones.size && t.project ? domains.bought(t.project).catch(() => null) : Promise.resolve(null);
+  // (On a computer's runner, none of the workspace's bought domains or their DNS: Orgo reads those to a person's key alone.)
+  const here = onRunner();
+  const boughtList = t.bought ? Promise.resolve(t.bought) : t.zones.size && t.project && !here ? domains.bought(t.project).catch(() => null) : Promise.resolve(null);
   // The user's Cloudflare zones, read alongside (only when one of its domains is outside Orgo, a few seconds at most).
   const [zones, list, bought, cfNow] = await Promise.all([
-    Promise.all([...t.zones].map(([id, domain]) => readZone(t, id, domain))),
+    here ? [] : Promise.all([...t.zones].map(([id, domain]) => readZone(t, id, domain))),
     Promise.all(t.mine.map((d) => domainOf(t, d))),
     boughtList,
     cloudflare ? cfZonesForLook(t, wsId, ours) : null,
@@ -2710,7 +3549,7 @@ async function bareTarget(wsId: string, name: string, ours: () => boolean, site?
   if (!h || h.lost) return null;
   const list = await domains.ofComputer(h.computerId).catch(() => null);
   held(ours);
-  return { h, project: workspace(wsId)?.orgoProjectId, url: null, port: null, all: list?.domains ?? [], mine: [], zones: new Map(), zoneOf: new Map() };
+  return { h, project: workspace(wsId)?.orgoProjectId, url: null, port: null, ...(list?.owned_domains ? { owned: list.owned_domains } : {}), all: list?.domains ?? [], mine: [], zones: new Map(), zoneOf: new Map() };
 }
 const NOT_MINE = "That domain doesn't point at this app.";
 export const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -2804,6 +3643,9 @@ export async function domainOptions(wsId: string, name: string, site?: unknown):
   const t = (await appTarget(wsId, name, ours, site)) ?? (await bareTarget(wsId, name, ours, site));
   held(ours);
   if (!t) return { buy: { open: false, why: LOST }, owned: [], contact: null };
+  // A computer's runner: the bought domains its computer's own list says it may use (Orgo never lists the workspace's
+  // to it), nothing to buy from here.
+  if (onRunner()) return { buy: { open: false, why: BUY_CLOSED }, owned: (t.owned ?? []).map(({ id, domain }) => ({ id, domain, inUse: [] })), contact: null };
   // The user's own Cloudflare domains, read alongside (a few seconds at most), with every answer below.
   const cf = within(cloudflareOptions(wsId, name, t, ours), CF_OPTIONS_MS);
   const and = async (o: AppDomainOptions, bought: { domain: string }[] = []): Promise<AppDomainOptions> => {
@@ -3097,6 +3939,18 @@ export async function connectDomain(wsId: string, name: string, ask: { domain?: 
   if (zone === null) throw new HostedAppError("That isn't one of this workspace's domains.", 404);
   const sub = ask.subdomain === undefined || ask.subdomain === null ? "" : subdomainTyped(ask.subdomain);
   if (sub === null) throw new HostedAppError(BAD_NAME, 400, { field: "subdomain" });
+  // On a computer's runner, the workspace's domains as its computer's own list says them, before anything is made for it
+  // (appTarget makes Published first): an orgo-web that doesn't say them yet can't let this computer point one, so that's
+  // said and nothing is left behind; one that does, without this zone, is no domain of the workspace's.
+  if (zone && onRunner()) {
+    const at = isRepoName(name) ? hostingAt(wsId, name, site) : undefined;
+    if (at && !at.lost) {
+      const its = await domains.ofComputer(at.computerId).catch((e: unknown) => Promise.reject(dnsRefused(e)));
+      held(ours);
+      if (!Array.isArray(its.owned_domains)) throw new HostedAppError(NOT_FOR_COMPUTER_YET, 403);
+      if (!its.owned_domains.some((d) => typeof d?.id === "string" && d.id.toLowerCase() === zone)) throw new HostedAppError("That isn't one of this workspace's domains.", 404);
+    }
+  }
   const t = await appTarget(wsId, name, ours, site, true);
   held(ours);
   if (!t) throw new HostedAppError(LOST, 409);
@@ -3110,8 +3964,9 @@ export async function connectDomain(wsId: string, name: string, ask: { domain?: 
     if (cf) return connectFromCloudflare(wsId, name, { zone: cf.id, subdomain: cf.sub }, site);
     return pointHere(wsId, name, t, { domain: typed }, ours);
   }
-  const project = await computerProject(t, wsId, ours);
-  const list = project ? await domains.bought(project).catch((e: unknown) => Promise.reject(dnsRefused(e))) : null;
+  // (On a computer's runner, the ones its computer's own list says it may use: Orgo checks the rest as it points it.)
+  const project = onRunner() ? undefined : await computerProject(t, wsId, ours);
+  const list = onRunner() ? { domains: (t.owned ?? []).map((o): OrgoBoughtDomain => ({ id: o.id, domain: o.domain, status: "active" })) } : project ? await domains.bought(project).catch((e: unknown) => Promise.reject(dnsRefused(e))) : null;
   held(ours);
   const b = list?.domains?.find((d) => d.id.toLowerCase() === zone && d.status === "active");
   if (!b) throw new HostedAppError("That isn't one of this workspace's domains.", 404);
@@ -3536,10 +4391,15 @@ const cfScopeOnce = (wsId: string, computerId: string, ours: () => boolean) => {
 async function cloudflareCleaned(scopeOf: () => Promise<CloudflareScope | null>, d: OrgoCustomDomain, ours: () => boolean): Promise<CfLeft | undefined> {
   const scope = await scopeOf();
   held(ours);
-  if (!scope) return undefined;
+  const asked = () => (d.dns_records ?? []).map((r) => ({ type: r.type.toUpperCase(), name: (r.name || "").toLowerCase().replace(/\.$/, "") })).filter((r) => r.name);
+  if (!scope) {
+    // A computer's runner can't reach the user's Cloudflare at all: what Orgo asked for may be there, so it's said.
+    if (!onRunner()) return undefined;
+    const records = asked();
+    return records.length ? { records, zone: null, sure: false } : undefined;
+  }
   const zones = await cfZones(scope, { kept: true }).catch(() => null);
   held(ours);
-  const asked = () => (d.dns_records ?? []).map((r) => ({ type: r.type.toUpperCase(), name: (r.name || "").toLowerCase().replace(/\.$/, "") })).filter((r) => r.name);
   const z = zones ? zoneFor(d.domain, zones.zones) : undefined;
   if (!z) {
     // Its zone not one of the key's: nothing of it there. The key's zones not read: whether it is isn't known.
@@ -3580,19 +4440,22 @@ export async function addSite(wsId: string, name: string, site: unknown): Promis
   if (STAGING_LIKE.test(typed)) throw new HostedAppError("A site's name can't end in staging. Pick another name.", 400, { field: "site" });
   if (typed === name || h.sites?.some((x) => x.name === typed)) throw new HostedAppError(`${name} has a site called ${typed} already. Pick another name.`, 409, { field: "site" });
   if (1 + (h.sites?.length ?? 0) >= MAX_SITES) throw new HostedAppError(`An app can have ${MAX_SITES} sites at most, as many as one computer runs.`, 409, { field: "site" });
+  if (h.github) throw new HostedAppError(`${name} publishes to one GitHub folder, so it has one site. Publish it on Orgo first to add more.`, 409, { field: "site" });
   notRemoving(wsId, name);
   keepHosting(wsId, name, (x) => x && { ...x, sites: [...(x.sites ?? []).filter((y) => y.name !== typed), { name: typed }] });
   return { app: await appNow(wsId, name, ours) };
 }
 
 /**
- * One site taken off its computer: the domains there on its port first (a bought one's records Orgo wrote
- * go with it; the domain itself stays the workspace's; one in the user's Cloudflare, the records Bops set
+ * One site of app `name` taken off its computer: the domains there on its port first (a bought one's records Orgo
+ * wrote go with it; the domain itself stays the workspace's; one in the user's Cloudflare, the records Bops set
  * for it there too, cloudflareCleaned), then its deploy project (its runner, releases and public URL). One
- * Orgo has no more is gone already. Answers the domains Orgo wouldn't remove (one it turned off), and what
- * Bops couldn't take off in Cloudflare, which are said; any other refusal stops it, nothing kept changed.
+ * Orgo has no more is gone already, and so is one that isn't of the app's own repo (ofRepo, prodIn's rule): a record
+ * may name another's (a computer's runner keeps a site's deploy project: cloud/computer-scope.ts), which is never
+ * taken down for it. Answers the domains Orgo wouldn't remove (one it turned off), and what Bops couldn't take off in
+ * Cloudflare, which are said; any other refusal stops it, nothing kept changed.
  */
-async function takeDown(wsId: string, s: SiteHosting, ours: () => boolean): Promise<TakenDown> {
+async function takeDown(wsId: string, name: string, s: SiteHosting, ours: () => boolean): Promise<TakenDown> {
   const none: TakenDown = { left: [], cf: [] };
   if (!s.projectId || s.lost) return none;
   const p = await deploys.project(s.computerId, s.projectId).catch((e: unknown) => e as Error);
@@ -3600,6 +4463,8 @@ async function takeDown(wsId: string, s: SiteHosting, ours: () => boolean): Prom
   if (gone(p)) return none;
   if (p instanceof Error) throw refused(p);
   if (!p.enabled) throw new HostedAppError(p.why, 403);
+  const repo = repoOrNull(wsId, name);
+  if (!repo || !ofRepo(p.value, repo)) return none;
   const port = typeof p.value.port === "number" ? p.value.port : null;
   const left: string[] = [];
   const cf: CfLeft[] = [];
@@ -3614,7 +4479,8 @@ async function takeDown(wsId: string, s: SiteHosting, ours: () => boolean): Prom
       );
       held(ours);
       if (r instanceof OrgoError && r.status === 409) left.push(d.domain);
-      else if (r && !(r instanceof OrgoError && r.status === 404)) throw connectRefused(r);
+      // On a computer's runner, a domain that didn't come off keeps its site up, so a try again finds it all there.
+      else if (r && !(r instanceof OrgoError && r.status === 404)) throw onRunner() ? (computerRefused(r) ? refused(r) : new HostedAppError(DOMAIN_STAYS(d.domain, s.site), 502)) : connectRefused(r);
       // Off Orgo (or gone already): one in the user's Cloudflare, what Bops set for it there too.
       else if (!d.managed) {
         const x = await cloudflareCleaned(scopeOf, d, ours);
@@ -3631,6 +4497,8 @@ async function takeDown(wsId: string, s: SiteHosting, ours: () => boolean): Prom
 
 /** What takeDown couldn't take off: the domains Orgo kept, and what's left in the user's Cloudflare. */
 type TakenDown = { left: string[]; cf: CfLeft[] };
+/** A domain a computer's runner couldn't take off the web (takeDown): its site stays up, all of it, for a try again. */
+export const DOMAIN_STAYS = (domain: string, site: string) => `Couldn't take ${domain} off the web, so ${site} stays up. Try again.`;
 
 /**
  * The Previews of some of an app's sites (`sites`) taken off its computer: each one's project (found by its
@@ -3650,7 +4518,7 @@ async function previewDown(wsId: string, name: string, h: AppHosting, sites: str
     const s = siteIn(h, name, site);
     const f = previewIn(list, urls, repo, site, knownLabel(s, h, name, repo, list, urls));
     if (f?.project) {
-      const x = await takeDown(wsId, { botId: h.botId, computerId: h.computerId, projectId: f.project.id, site }, ours);
+      const x = await takeDown(wsId, name, { botId: h.botId, computerId: h.computerId, projectId: f.project.id, site }, ours);
       out.left.push(...x.left);
       out.cf.push(...x.cf);
     }
@@ -3702,7 +4570,7 @@ export async function removeSite(wsId: string, name: string, site: unknown): Pro
     }
     // Its Preview first (its project, then its link), then its Published (with its domains).
     const staged = await previewDown(wsId, name, now, [s.site], ours);
-    const prod = await takeDown(wsId, s, ours);
+    const prod = await takeDown(wsId, name, s, ours);
     const left = keptDomains({ left: [...staged.left, ...prod.left], cf: [...staged.cf, ...prod.cf] });
     keepHosting(wsId, name, (x) => {
       if (!x) return x;
@@ -3757,13 +4625,13 @@ async function takeAppDown(wsId: string, name: string, repo: boolean, ours: () =
   // (Not when Bops can't reach Orgo's hosting at all, signed out: then nothing of it can be read, and it never had a Preview from here.)
   if (!h.lost && (sites.length || behind.length || repo || !(await closedHere()))) add(await previewDown(wsId, name, h, sitesOf(h, name).map((x) => x.site), ours));
   for (const s of sites) {
-    add(await takeDown(wsId, s, ours));
+    add(await takeDown(wsId, name, s, ours));
     keepSite(wsId, name, s.site, () => ({}));
   }
   // (One whose computer is gone since went with it: Orgo has neither.)
   const gone404 = (e: unknown): TakenDown | Promise<never> => (e instanceof HostedAppError && e.status === 404 ? { left: [], cf: [] } : Promise.reject(e));
   for (const b of behind) {
-    add(await takeDown(wsId, { botId: h.botId, computerId: b.computerId, projectId: b.projectId, site: b.site }, ours).catch(gone404));
+    add(await takeDown(wsId, name, { botId: h.botId, computerId: b.computerId, projectId: b.projectId, site: b.site }, ours).catch(gone404));
     keepHosting(wsId, name, (x) => {
       if (!x) return x;
       const { behind: had, ...rest } = x;
@@ -3787,6 +4655,89 @@ async function takeAppDown(wsId: string, name: string, repo: boolean, ours: () =
   closeForward(`${wsId}/${name}/`);
   const said = keptDomains(left);
   return { removed: name, repo, ...(said ? { said } : {}) };
+}
+
+/**
+ * What a computer's runner may clear of a site's record once its projects are off the web: what its deploys and
+ * Previews kept (cloud/computer-scope.ts HOSTING_RUN), never what only the owner's Bops changes (whether its Preview
+ * asks for a password, an older Bops' address, the settings saved for it).
+ */
+const runCleared = ({ projectId: _p, preview: _v, passwordSet: _s, queuedAt: _q, ...rest }: SiteKept & { queuedAt?: number }) => (void [_p, _v, _s, _q], rest);
+
+/** Refused while a bot works on the app (a task would make its record again): removeApp's rule. */
+function notWorkedOn(wsId: string, name: string) {
+  const busy = getState().sessions.find((x) => x.app?.wsId === wsId && x.app.name === name && isLive(x));
+  if (busy) throw new HostedAppError(`${bot(busy.botId)?.name ?? "A bot"} is working on it now. Stop that task first, then remove it.`, 409);
+}
+
+/**
+ * A member's "remove" job (cloud/turns.ts takeAppJob), on the app's own computer's runner: the Orgo part of Remove app
+ * (takeAppDown) with its code left in Ingot (only Bops Cloud deletes that, with an Admin's own key), with nothing else
+ * under way on it (withApp) and no bot at work on it (removeApp's rule). Every site's Preview, then each site's
+ * Published with its domains (takeDown: a domain that won't come off keeps that site up, said, so a try again finds it),
+ * each site's run fields cleared as it goes. Never what a runner can't write (cloud/computer-scope.ts
+ * hostingChangeAllowed): the record stays, its sites, and what it left on another computer (Bops Cloud refuses that
+ * one: `behind`). Bops Cloud drops the record once this says it's done (RunnerDone.job.removed "app").
+ */
+export async function removeHere(wsId: string, name: string): Promise<{ removed: string; said?: string }> {
+  const ours = sameState();
+  if (!workspace(wsId)) throw new HostedAppError("That workspace is gone.", 404);
+  const h = isRepoName(name) ? hostingOf(wsId, name) : undefined;
+  if (!h) throw new HostedAppError(NO_APP, 404);
+  notWorkedOn(wsId, name);
+  return withApp(wsId, name, "remove", async () => {
+    const now = hostingOf(wsId, name);
+    if (!now) throw new HostedAppError(NO_APP, 404);
+    onThisComputer(wsId, name);
+    if ((now.behind ?? []).some((b) => b.computerId.toLowerCase() !== now.computerId.toLowerCase()))
+      throw new HostedAppError(`${name} still runs an old copy on another computer, so it can't be removed from here yet.`, 409);
+    const why = await closedHere();
+    held(ours);
+    if (why) throw new HostedAppError(why, 403);
+    const left: TakenDown = { left: [], cf: [] };
+    const add = (x: TakenDown) => void (left.left.push(...x.left), left.cf.push(...x.cf));
+    if (!now.lost) add(await previewDown(wsId, name, now, sitesOf(now, name).map((x) => x.site), ours));
+    for (const s of now.lost ? [] : sitesOf(now, name)) {
+      if (s.projectId) add(await takeDown(wsId, name, s, ours));
+      if (s.projectId || s.preview || s.passwordSet) keepSite(wsId, name, s.site, runCleared);
+    }
+    await forgetLocals(wsId, name, now.computerId, false, ours).catch(() => {});
+    held(ours);
+    localRead.delete(`${wsId}/${name}`);
+    const said = keptDomains(left);
+    return { removed: name, ...(said ? { said } : {}) };
+  });
+}
+
+/**
+ * A member's "removeSite" job, on the app's own computer's runner: removeSite's Orgo part (its Preview, then its
+ * Published with its domains: takeDown), its run fields cleared, with nothing else under way on the app (withApp). The
+ * site stays on the record (a runner never takes one out: cloud/computer-scope.ts), which Bops Cloud does once this
+ * says it's done (RunnerDone.job.removed "site"). Never the app's own site, which goes only with the app.
+ */
+export async function removeSiteHere(wsId: string, name: string, site: string): Promise<{ removed: string; said?: string }> {
+  const ours = sameState();
+  if (!workspace(wsId)) throw new HostedAppError("That workspace is gone.", 404);
+  const h = isRepoName(name) ? hostingOf(wsId, name) : undefined;
+  if (!h) throw new HostedAppError(NO_APP, 404);
+  if (!site || site === name) throw new HostedAppError("The app's own site goes only with the app. Remove the app instead.", 400);
+  siteIn(h, name, site);
+  return withApp(wsId, name, "removeSite", async () => {
+    const now = hostingOf(wsId, name);
+    if (!now) throw new HostedAppError(NO_APP, 404);
+    onThisComputer(wsId, name);
+    const s = siteIn(now, name, site);
+    if (s.projectId && !s.lost) {
+      const why = await closedHere();
+      held(ours);
+      if (why) throw new HostedAppError(why, 403);
+    }
+    const staged = await previewDown(wsId, name, now, [s.site], ours);
+    const prod = await takeDown(wsId, name, s, ours);
+    if (s.projectId || s.preview || s.passwordSet) keepSite(wsId, name, s.site, runCleared);
+    const said = keptDomains({ left: [...staged.left, ...prod.left], cf: [...staged.cf, ...prod.cf] });
+    return { removed: s.site, ...(said ? { said } : {}) };
+  });
 }
 
 /* ---------------- Local: its working folder run as a dev server on its computer ---------------- */
@@ -4209,8 +5160,8 @@ function screenFor(wsId: string, name: string, site: string, h: AppHosting, copy
  * http://localhost:<port>/, this Mac's same port forwarded to its computer over the tailnet, local-preview.ts;
  * `start`: started first when it isn't running), its preview closed (`unpreview`), or a Fix it press counted
  * (`fix`, the owner's: bops-local mark fix). Start, open and preview are the user's doing, so they wake an asleep
- * computer; stop and fix never do (nothing runs on one asleep). A site's first start makes its Published project
- * first when it has none (ensureProd: so an older Bops deploying it never makes one on the port Local holds).
+ * computer; stop and fix never do (nothing runs on one asleep). A start never makes a Published project: another
+ * site's start command is its Published's, or the one saved for it before it had one (AppHosting.settings).
  * Answers every site's Local as it is then.
  */
 export async function localAct(wsId: string, name: string, ask: { action?: unknown; site?: unknown; bot?: unknown; command?: unknown; port?: unknown; start?: unknown }): Promise<LocalAnswer> {
@@ -4247,23 +5198,15 @@ export async function localAct(wsId: string, name: string, ask: { action?: unkno
   if (action === "start") {
     // Its Preview (for its variables and its link) and the site's Published start command, from the computer's lists (unsaid when Orgo can't say).
     const repo = repoOrNull(wsId, name);
-    let list = await deploys.projects(h.computerId).then((r) => (r.enabled ? (r.value.projects ?? []) : null), () => null);
+    const list = await deploys.projects(h.computerId).then((r) => (r.enabled ? (r.value.projects ?? []) : null), () => null);
     const urls = await publicUrls.list(h.computerId).then((r) => (r.enabled && r.value.enabled ? (r.value.public_urls ?? []) : []), () => [] as OrgoPublicUrl[]);
     held(ours);
     const s = siteIn(h, name, site);
-    let prod = list && repo ? prodIn(list, h, name, site, repo) : undefined;
-    // Its first start: Published's project made first (best effort: Local runs whatever Orgo says).
-    if (list && repo && !prod) {
-      const made = await withApp(wsId, name, "first", () => ensureProd(wsId, name, s, ours)).catch(() => null);
-      held(ours);
-      if (made) {
-        list = await deploys.projects(h.computerId).then((r) => (r.enabled ? (r.value.projects ?? []) : list), () => list);
-        prod = list?.find((p) => p.id === made.projectId);
-      }
-    }
+    // (Found, never made: a Local needs no Published project.)
+    const prod = list && repo ? prodIn(list, h, name, site, repo) : undefined;
     const pv = list && repo ? previewIn(list, urls, repo, site, knownLabel(s, h, name, repo, list, urls)) : undefined;
     const b = (v: string | null | undefined) => (v ? Buffer.from(v).toString("base64") : "-");
-    line += ` ${b(command)} ${b(site !== name ? prod?.start_cmd : null)} ${pv?.project?.name ?? "-"} ${b(pv?.url?.url)} ${dev ?? "-"}`;
+    line += ` ${b(command)} ${b(site !== name ? (prod?.start_cmd ?? s.settings?.start_cmd) : null)} ${pv?.project?.name ?? "-"} ${b(pv?.url?.url)} ${dev ?? "-"}`;
   }
   const r = await localBash(h.computerId, `${line}\n${LOCAL_BIN} status ${name}`, 60, ours).catch((e: unknown) => e as Error);
   held(ours);
@@ -4478,14 +5421,15 @@ export function appWork(botId: string, a: { app: string | null; name: string | n
       : `Work on ${owner}'s app ${name}. It's the Ingot repo ${repo} (Ingot is Orgo's source control; name it in full wherever a command takes a repo), and its working folder on this computer is ${dir}: Bops cloned it there, or pulled the newest into it, as this task started.`,
     `What to do: ${change}`,
     WHERE_THINGS_ARE(owner),
-    "1. Make the change in that folder. An app that runs a server listens on the port in $PORT, which Orgo sets when it deploys it and bops-local sets for its Local; a plain site needs only an index.html. Keep secrets out of the folder: .env files are never committed. Read its own address from AUTH_URL (or NEXTAUTH_URL) rather than writing one in: Bops sets it to its Local's address for its Local, its preview link for its Preview, and its domain once published.",
+    "1. Make the change in that folder. An app that runs a server listens on the port in $PORT, which Orgo sets when it deploys it and bops-local sets for its Local; a plain site needs only an index.html. Keep secrets out of the folder: .env files are never committed. Read its own address from AUTH_URL (or NEXTAUTH_URL) rather than writing one in: Bops sets it to its Local's address for its Local, its preview link for its Preview, and its domain once published. A key from the workspace's Keys (ANTHROPIC_API_KEY, say) comes to it as a variable on every deploy, and to its Local after its first Preview: read it from the environment, and never write a key into the folder, a commit or a chat.",
     `2. Run it as its Local and leave it running: bops-local start ${word} ${site} (it runs its dev script, else its start script, with hot reload, and prints a BOPS_LOCAL line whose fourth word is its port). ${owner} watches it live in Bops beside this chat while you save. Check each change with curl -i http://127.0.0.1:<that port>/. If it fails, bops-local status ${word} and /root/.bops/local/${word}--${site}.log say why. Don't run another server on that port, and don't stop its Local when you're done.`,
     `3. Commit it from the folder: ingot commit -m "<what changed, in one clear line>" (or the Ingot tools' repo_commit). ${SYNC_WORDS}`,
     ...(others ? [OTHERS_WORDS(name)] : []),
     `Plain git works too, if you'd rather, in a clone of its own (never inside ${dir}): git clone "$(ingot git-url ${repo})" ${dir}-git, make the change and commit there (${git} commit), and git push origin HEAD:main. Ingot's credential helper is set up on this computer already, so git asks no password. A push refused as stale means someone committed first: ${git} pull --no-rebase, fix any file it lists as a conflict, ${git} commit, then push again. Both ways land on the same history.`,
     a.deploy
-      ? `4. Say what you changed. ${owner} asked for a link too: once you've committed and this task ends, Bops deploys its newest commit to its preview itself and tells them where, so don't tell them to deploy it. If you couldn't commit it, say why.`
-      : `4. Say what you changed. ${owner} sees it in its Local now; it goes on the web when they ask, as a preview link first.`,
+      ? `4. Say what you changed. Once you've committed and this task ends, Bops deploys its newest commit to its Preview itself and tells ${owner} the link, so don't deploy it or tell them to. If you couldn't commit it, say why.`
+      : `4. Say what you changed. ${owner} sees it in its Local now; it goes to its Preview when they ask.`,
+    "Never change it on GitHub (its repo, a branch, a pull request), even when its production is there: Ingot is its source, and Publish carries it there.",
   ].join("\n");
   return { goal, title: `Work on ${name}`, name, site };
 }
@@ -4646,6 +5590,46 @@ export function askDeploy(sessionId: string, app: { wsId: string; name: string }
   });
 }
 
+/** Where words name its Preview or a deploy (deploy it, redeploying, the Preview). */
+const NAMES_PREVIEW = /\b(?:re-?)?deploy\w*|\bpreviews?\b/gi;
+/**
+ * Said not to, in the same clause just before (don't put it on the Preview, never deploy, hold off on deploying, wait
+ * to deploy, but not on the Preview, keep it off the Preview, no deploy); "I don't see it on the Preview" isn't...
+ */
+const HOLD_BEFORE =
+  /(?:\b(?:(?:don['’]?t|do not|dont)(?!\s+(?:forget|see|think|know)\b)|never|without|hold off(?: on)?|wait (?:to|before|until)|no need to|(?:but|and) not)\s+(?:[\w'’-]+\s+){0,4}|\boff\s+(?:of\s+)?(?:the|its|our|my)\s+|\bno\s+)$/i;
+/** ...or just after (deploy it later). */
+const HOLD_AFTER = /^\s+(?:(?:it|this|that|them)\s+)?later\b/i;
+
+/**
+ * Whether the speaker's words, sent straight to a task on an app, say not to put its change on its Preview (askDeployAgain):
+ * no model reads them on the way (a reply to one of its messages, its reply box), so these words are what tell_task's
+ * deploy false is to the bot. "It's not on the Preview yet" or "the Preview still shows the old title" asks for it.
+ */
+export function keepsOffPreview(words: string): boolean {
+  for (const m of words.matchAll(NAMES_PREVIEW)) {
+    const at = m.index ?? 0;
+    const clause = words.slice(0, at).split(/[.?!;:\n]/).pop() ?? "";
+    if (HOLD_BEFORE.test(clause) || HOLD_AFTER.test(words.slice(at + m[0].length))) return true;
+  }
+  return false;
+}
+
+/**
+ * More asked of a task on an app that already put a change on its Preview (`from`: keepHeads and deployAfterTask set it
+ * only on a task asked to deploy, and deployAfterTask took that ask off once it deployed): its next commit goes there
+ * too (askDeploy), asked before the run is queued, so it ends with the deploy. A task started with deploy false (no
+ * `from`) stays as it is. For the speaker's own words sent to it: chat.ts tell_task (its deploy, on work_on_app's rule),
+ * and, with `words` (none said not to: keepsOffPreview), a reply to one of its messages (chat.ts continueThread), its
+ * reply box (app/api/sessions/[sessionId]/reply) and a member's reply there (member-acts.ts). Never for a note Bops
+ * sends it (signed in, its terminal closed, a takeover) or someone else's words.
+ */
+export function askDeployAgain(sessionId: string, words?: string) {
+  const x = session(sessionId)?.app;
+  if (!x || x.from === undefined || x.deployAfter || (words !== undefined && keepsOffPreview(words))) return;
+  askDeploy(sessionId, x);
+}
+
 /**
  * POST /api/hosted-apps (the Apps page's Add app): a new app, built by the workspace's main bot on its
  * computer, as work_on_app starts one (appWork, then a task through the normal task path), and put live once
@@ -4716,7 +5700,7 @@ export async function deployAfterTask(sessionId: string): Promise<void> {
   const say = (text: string) => {
     if (ours()) addMessage({ chatId: s.chatId, role: "bot", botId: s.botId, text, sessionIds: [s.id], appNote: true, bops: true });
   };
-  if (s.status !== "done") return say(`Didn't put ${a.name} live: the task didn't finish. If it picks up again and commits its change, I'll deploy it then.`);
+  if (s.status !== "done") return say(unchanged("Preview", a.name, "the task didn't finish. If it picks up again and commits its change, I'll deploy it then"));
   // Its newest commit now (null: nothing committed; undefined: Ingot can't say, so the task's own word, done, goes).
   const head = await ingot.head(a.wsId, a.name).then(
     (x) => x ?? null,
@@ -4726,11 +5710,14 @@ export async function deployAfterTask(sessionId: string): Promise<void> {
   const now = session(sessionId)?.app;
   if (!now?.deployAfter) return;
   if (head === null || (head !== undefined && head === now.from))
-    return say(`Didn't put ${a.name} live: the task committed nothing new to it. If it commits its change when it picks up again, I'll deploy it then.`);
+    return say(unchanged("Preview", a.name, "the task committed nothing new to it. If it commits its change when it picks up again, I'll deploy it then"));
   let mine = false;
   update((st) => {
     const x = appOfTask(st, sessionId);
     if (!x?.deployAfter) return;
+    // Picked up again while Ingot was asked (more asked of it: chat.ts tell_task, whose askDeploy found the ask still
+    // on): the ask stays for that run, whose end deploys its newest commit, this one's too.
+    if (st.sessions.find((y) => y.id === sessionId)?.status !== "done") return;
     delete x.deployAfter;
     if (head !== undefined) x.from = head;
     mine = true;
@@ -4738,7 +5725,18 @@ export async function deployAfterTask(sessionId: string): Promise<void> {
   if (!mine) return;
   await flushState(5000).catch(() => false);
   if (!ours()) return;
-  say(await deployForBot(s.botId, a.name, null, ours, "preview").catch((e: Error) => `Not deployed: ${e.message}`));
+  // What changed, in the task's own one line: the commit's message (unsaid when Ingot can't say now), with no dashes, as Bops writes.
+  const line = head
+    ? await ingot.log(a.wsId, a.name, { limit: 1 }).then(
+        (l) => {
+          const c = l?.changesets[0];
+          return c && c.id === head ? firstLine(c.message).replace(/^[\s—–]+|[\s—–]+$/g, "").replace(/\s*[—–]\s*/g, ", ") : "";
+        },
+        () => "",
+      )
+    : "";
+  const said = await deployForBot(s.botId, a.name, null, ours, "preview").catch((e: Error) => unchanged("Preview", a.name, e.message));
+  say(line && said.startsWith("Preview:") ? `${said} What changed: ${line}` : said);
 }
 
 const previewedAt = new Map<string, number>();
@@ -4832,6 +5830,16 @@ async function markIfGood(wsId: string, name: string, site: string, port: number
   return true;
 }
 
+/** What a bot says when an environment of an app didn't change (deploy_app, a task's deploy after): which one, why, and that nothing went live. */
+const unchanged = (env: "Preview" | "Published", name: string, why: string) => `${env} of ${name} not changed: ${why.trim().replace(/[.\s]+$/, "")}. Nothing went live.`;
+
+/**
+ * Whether deployForBot's words for a Publish say it went: "Published: publishing ..." (on Orgo) or "Published (on GitHub): ..."
+ * (the mirror pushed). Every refusal ("Published not changed: ...", unchanged's "Published of <app> not changed: ...", a
+ * partial failure's own message) is false. The chat says a publish that went as Bops (chat.ts deploy_app).
+ */
+export const publishWent = (said: string) => /^Published(?: \(on GitHub\))?: /.test(said);
+
 /** How many pages of an app's log (200 each) a short id is looked for in. */
 const LOOK_PAGES = 10;
 
@@ -4866,12 +5874,21 @@ async function wholeId(wsId: string, name: string, at: string, ours: () => boole
 
 /**
  * deploy_app, for a bot: changeset `at` of an app (the newest on main when null; its short id works too) on its
- * Preview, in words for the model, with its fixed link. `where` prod (only when the owner's own words asked to
+ * Preview, in words for the model, with its fixed link. `where` prod (only when the owner's or an Admin's own words asked to
  * publish it: chat.ts) is Publish: what the Preview serves goes on its domain; an `at` that isn't what the
  * Preview serves is refused (it goes on the Preview first, to look at). `ours`: the state the work began on, when
  * it began before this call (deployAfterTask).
  */
 export async function deployForBot(botId: string, app: string, at: string | null, ours = sameState(), where: "preview" | "prod" = "preview"): Promise<string> {
+  const said = await deployForBotNow(botId, app, at, ours, where);
+  // On a bot's computer: what members see of the app, told to Bops Cloud (shared again while its deploy is on its way).
+  const b = onRunner() ? bot(botId) : undefined;
+  const name = b ? appNamed(workspaceOf(b), app) : null;
+  if (b && name) void import("./apps-view-share").then((m) => m.shareAppsView(workspaceOf(b), [name])).catch(() => {});
+  return said;
+}
+
+async function deployForBotNow(botId: string, app: string, at: string | null, ours: () => boolean, where: "preview" | "prod"): Promise<string> {
   const b = bot(botId);
   if (!b) return "That bot is gone.";
   const wsId = workspaceOf(b);
@@ -4879,29 +5896,37 @@ export async function deployForBot(botId: string, app: string, at: string | null
   if (!name) return `There's no app called "${app.slice(0, 80)}" in this workspace.`;
   const site = siteFor(botId, name);
   try {
+    onThisComputer(wsId, name);
     const id = at ? await wholeId(wsId, name, at, ours) : undefined;
     if (where !== "prod") return await previewForBot(wsId, name, id, botId, ours, site);
+    // Publish to GitHub from this bot's computer: with the workspace's GitHub key, which Orgo calls for it only when
+    // the owner gave this bot that key (Keys). Without it, said before anything is read or sent.
+    if (onRunner() && hostingOf(wsId, name)?.github && !b.keys?.includes(GITHUB_KEY))
+      return unchanged("Published", name, `${b.name} has no GitHub key for this app, so it can't publish it to GitHub from here. Give it the GitHub key in Keys, then say publish again`);
     // Publish: what the Preview serves, never a commit it doesn't.
     if (id) {
       const h = hostingOf(wsId, name);
-      const read = h ? await previewsOf(wsId, name, h, (c) => projectsNow(c, ours).catch(() => null), (c) => urlsNow(c, ours).then((x) => x.urls, () => null), ours) : null;
+      const read = h ? await previewsOf(wsId, name, h, (c) => orNull(projectsNow(c, ours)), (c) => urlsNow(c, ours).then((x) => x.urls, () => null), ours) : null;
       const serving = read?.previews.get(site ?? name)?.serving ?? null;
       if (serving !== id)
         return serving
-          ? `Not published: Publish puts what its preview serves (${short(serving)}). Deploy ${short(id)} to its preview first, look at it, then publish.`
-          : `Not published: its preview isn't live yet. Deploy ${short(id)} to its preview first, look at it, then publish.`;
+          ? `Published not changed: Publish puts what its Preview serves (${short(serving)}). Deploy ${short(id)} to its Preview first, look at it, then publish.`
+          : `Published not changed: its Preview isn't live yet. Deploy ${short(id)} to its Preview first, look at it, then publish.`;
     }
-    const promoted = await promoteApp(wsId, name, { ours, ...(site ? { site } : {}) });
+    const promoted = await promoteApp(wsId, name, { ours, ...(site && !hostingOf(wsId, name)?.github ? { site } : {}), ...(id ? { at: id } : {}) });
+    // Production on GitHub: what the mirror did, in its words (no domain: GitHub's workflow puts it live).
+    if (promoted.github)
+      return `Published (on GitHub): ${name} at ${short(promoted.promoted[0]?.at ?? "")}, what its Preview serves, to GitHub ${promoted.github.repo} ${promoted.github.branch}: ${promoted.said ?? ""}`.trim();
     const what = promoted.promoted.map((x) => `${x.site === name ? name : x.site} at ${short(x.at)}`).join(", ");
     const on = promoted.promoted.flatMap((x) => (x.domain ? [x.domain.replace(/^https:\/\//, "")] : []));
-    return `Publishing ${what}, what its preview serves${on.length ? `, on ${on.join(" and ")}. It's live there in a minute or two.` : ". It's live on its domain once its DNS points at Orgo."}${promoted.said ? ` ${promoted.said}` : ""}`;
+    return `Published: publishing ${what}, what its Preview serves${on.length ? `, on ${on.join(" and ")}. It's live there in a minute or two.` : ". It's live on its domain once its DNS points at Orgo."}${promoted.said ? ` ${promoted.said}` : ""}`;
   } catch (e) {
     if (e instanceof HostedAppError && e.extra?.code === "NO_DOMAIN") {
       const sites = (e.extra?.sites as string[] | undefined) ?? [name];
-      return `Not published: ${sites.join(" and ")} ${sites.length === 1 ? "has" : "have"} no domain yet. Connect one in Your Apps (Published, Domain, From Cloudflare), then say publish again.`;
+      return `Published not changed: ${sites.join(" and ")} ${sites.length === 1 ? "has" : "have"} no domain yet. Connect one in Your Apps (Published, Domain, From Cloudflare), then say publish again.`;
     }
-    // (Some of its sites went, which its words say first: not "Not deployed".)
-    if (e instanceof HostedAppError) return e.extra?.partial ? e.message : `Not ${where === "prod" ? "published" : "deployed"}: ${e.message}`;
+    // (Some of its sites went, which its words say first: not "not changed".)
+    if (e instanceof HostedAppError) return e.extra?.partial ? e.message : unchanged(where === "prod" ? "Published" : "Preview", name, e.message);
     throw e;
   }
 }
@@ -4914,14 +5939,23 @@ async function previewForBot(wsId: string, name: string, id: string | undefined,
   // (Whether its link asks for one, as Orgo said in the read after the deploy.)
   const pv = (x: string) => (x === name ? now.preview : now.sites?.find((y) => y.name === x)?.preview);
   const locked = deployed.some((d) => pv(d.site)?.protected === true);
-  const after = `${locked ? "It asks for a password, a new one once this deploy is live, shown beside its Preview link in Bops. " : ""}Say publish, or press Publish in Your Apps, to put it on its domain once it looks right.`;
+  // Where Publish goes: GitHub, for an app whose production is there; else Published, said as not what visitors see
+  // while none of its domains points at Orgo yet (pending: a new one, or one still pointing at another server).
+  const gh = now.hosting?.github;
+  const waiting = !gh && !now.domain && now.domains?.length && now.domains.every((d) => d.status !== "active") ? now.domains.map((d) => d.domain) : [];
+  const publish = gh
+    ? `Published is as it was: once it looks right, say publish or press Publish in Your Apps to send what Preview serves to GitHub (${gh.repo}, ${gh.branch}), where its own deploy puts it live.`
+    : waiting.length
+      ? `Published is as it was: say publish, or press Publish in Your Apps, to put what Preview serves on Published once it looks right. Visitors to ${waiting.join(" and ")} won't see it until ${waiting.length === 1 ? "its" : "their"} DNS points at Orgo.`
+      : "Published is as it was: say publish, or press Publish in Your Apps, to put what Preview serves on its domain once it looks right.";
+  const after = `${locked ? "It asks for a password, a new one once this deploy is live, shown beside its Preview link in Bops. " : ""}${publish}`;
   const more = said ? ` ${said}` : "";
   if (deployed.length > 1) {
     const each = deployed.map((d) => (d.url ? `${d.site} at ${d.url}` : d.site));
-    return `Deploying a preview of ${what}${on ? ` on ${on}'s computer` : ""}, one site after another: ${each.join("; ")}. Each link stays the same for every preview, so add them to Google sign in once if the app uses it. ${after}${more}`;
+    return `Preview: deploying ${what}${on ? ` on ${on}'s computer` : ""}, one site after another: ${each.join("; ")}. Each link stays the same for every preview, so add them to Google sign in once if the app uses it. ${after}${more}`;
   }
   const url = deployed[0]?.url;
-  return `Deploying a preview of ${what}${on ? ` on ${on}'s computer` : ""}. ${url ? `It's at ${url} in a minute or two. That link stays the same for every preview, so add it to Google sign in once if the app uses it.` : "Its link shows in Your Apps."} ${after}${more}`;
+  return `Preview: deploying ${what}${on ? ` on ${on}'s computer` : ""}. ${url ? `It serves it at ${url} in a minute or two. That link stays the same for every preview, so add it to Google sign in once if the app uses it.` : "Its link shows in Your Apps."} ${after}${more}`;
 }
 
 /**
@@ -4942,6 +5976,7 @@ export async function localForBot(botId: string, app: string, action: "start" | 
   const copy = copyFor(wsId, name, botId);
   const word = localWord(name, copy);
   try {
+    onThisComputer(wsId, name);
     const r = action === "status" ? await localStatus(wsId, name, { fresh: true }) : await localAct(wsId, name, { action, ...(site ? { site } : {}), ...(port ? { port } : {}), ...(copy ? { bot: botId } : {}) });
     const x = localsOf(r, copy ? botId : undefined)?.[site ?? name];
     // Its dev server ignores $PORT: where it listens instead, and what to change.
@@ -4979,8 +6014,14 @@ export function hostedAppsLine(botId: string): string {
   if (!apps.length) return repos;
   const base = previewBase();
   // Each site's Local address from the hint Bops keeps as it reads one (localPort: no computer is asked here).
-  const where = (x: { preview?: string; projectId?: string; localPort?: number; passwordOff?: true }) =>
-    `${x.localPort ? `Local at http://localhost:${x.localPort}; ` : ""}${x.preview ? `preview at https://${x.preview}.${base}${x.passwordOff ? ", with no password" : ""}` : "no preview yet"}; ${x.projectId ? "published on its domain once it has one" : "not published yet"}`;
+  const where = (x: { preview?: string; projectId?: string; localPort?: number; passwordOff?: true; github?: AppHosting["github"] }) =>
+    `${x.localPort ? `Local at http://localhost:${x.localPort}; ` : ""}${x.preview ? `preview at https://${x.preview}.${base}${x.passwordOff ? ", with no password" : ""}` : "no preview yet"}; ${
+      x.github
+        ? `its production is GitHub ${x.github.repo} ${x.github.branch}${x.github.path ? ` (folder ${x.github.path}/)` : ""}: Publish (deploy_app where prod) pushes what the preview serves there and that repo's workflow deploys it, so change it in Ingot (work_on_app), never on GitHub itself`
+        : x.projectId
+          ? "published on its domain once it has one"
+          : "not published yet"
+    }`;
   // (An app this bot works on in a copy of its own: its copy's folder, and no address of the app's own Local, which isn't its.)
   const one = ([name, h]: [string, AppHosting]) => {
     const on = h.botId !== botId ? bot(h.botId)?.name : undefined;
@@ -4994,7 +6035,11 @@ export function hostedAppsLine(botId: string): string {
   const owner = ownerName();
   const shared = apps.some(([name, h]) => !h.lost && wsId && appCoders(getState(), wsId, name).length > 1);
   const copies = shared ? ` When more bots work on one app, each works in a copy of its own with Locals of its own, and all commit to the same main: ${SYNC_WORDS} Never change another bot's copy.` : "";
-  return `Your workspace's apps on the web, each an Ingot repo (work_on_app builds or changes one, local_app runs it, deploy_app deploys it): ${apps.map(one).join("; ")}. Each runs three ways on its bot's computer: Local, the live view while you work (its working folder as a dev server with hot reload, each site at its own http://localhost:<port>, the same on its computer's screens and beside this chat, where ${owner} watches it); Preview, a fixed link of its own to share and to test sign in (deploy_app puts changes there), which asks for a password unless ${owner} turned it off (${owner} sees it beside the Preview link in Bops; you never have it, so never write one in this chat or ask for it, and check your work on Local); and Published, only on its own domain (deploy_app with where prod, only when ${owner}'s own words ask to publish it). Say the place and its address when you point ${owner} at one.${copies}${repos ? ` ${repos}` : ""}`;
+  return [
+    `Your workspace's apps on the web, each an Ingot repo, its source: ${apps.map(one).join("; ")}.`,
+    `Each has the three environments Your Apps shows, and one command acts on each, the same as its buttons there: Local, the live view while you work (its working folder as a dev server with hot reload on its bot's computer, each site at its own http://localhost:<port>, the same on its computer's screens and beside this chat, where ${owner} watches it): local_app starts, stops or reads it. Preview, its fixed link to test and share (Update preview in Your Apps): deploy_app puts a commit there. It asks for a password unless ${owner} turned it off (${owner} sees it beside the Preview link in Bops; you never have it, so never write one in this chat or ask for it). Published, its production (Publish in Your Apps): deploy_app with where prod puts what Preview serves there, on its own domain, or for an app whose production is on GitHub, into its folder there, whose own workflow deploys it. Publish only when ${owner}'s or an Admin's own words ask for it.`,
+    `When ${owner} asks for any change to an app, call work_on_app at once, with no question first: it makes the change in its working folder, commits it to Ingot and deploys that commit to its Preview, then says the link and what changed, so ${owner} can test it there. Never ask whether you may use Ingot, make a draft or deploy a preview: only publishing waits for their words. Change an app only that way: never through GitHub (its API, a branch, a pull request, change_files) or by calling Orgo yourself, even when its production is on GitHub. Never open a Preview link to check it (its password page answers 401): check your work on Local. Say the environment and its address when you point ${owner} at one.${copies}${repos ? ` ${repos}` : ""}`,
+  ].join("\n");
 }
 
 /** The domain Orgo's public links are under: orgo.dev, or staging.orgo.dev when this Bops uses Orgo's staging. */
@@ -5136,8 +6181,8 @@ export async function restoreConfirm(wsId: string, name: string, to: unknown): P
 }
 
 /**
- * POST /api/hosted-apps/[name] { action: "restore", to }, the owner's alone (the route refuses a shared workspace):
- * the whole app (every site shares its repo and working folder) put back as it was at changeset `to`, as a NEW
+ * POST /api/hosted-apps/[name] { action: "restore", to }, the owner's (the route refuses a shared workspace) and a
+ * co-owner's (a "restore" act: appJob here, or the owner's Mac in lib/server/member-acts.ts, with `author` them): the whole app (every site shares its repo and working folder) put back as it was at changeset `to`, as a NEW
  * changeset on top of main ("Restore <app> to <short id>", by Bops: authorOf), so its history stays one line and
  * nothing is lost. Ingot makes it itself from the two changesets' files (ingot.ts changesTo: what `to` has that
  * main's newest hasn't, or has with other bytes or another executable bit, and what main's has that `to` hasn't,
@@ -5151,7 +6196,7 @@ export async function restoreConfirm(wsId: string, name: string, to: unknown): P
  * again (bops-local start installs first). Each card of the app's whose change it put back (Message.appChange with
  * `from` = `to`) says Restored. Answers the app, the new changeset, and what was done in words.
  */
-export async function restoreApp(wsId: string, name: string, to: unknown): Promise<{ app: HostedApp; restored?: string; said: string }> {
+export async function restoreApp(wsId: string, name: string, to: unknown, author = authorOf(undefined)): Promise<{ app: HostedApp; restored?: string; said: string }> {
   const ours = sameState();
   const { h, to: want } = restoreHome(wsId, name, to);
   notRemoving(wsId, name);
@@ -5161,13 +6206,14 @@ export async function restoreApp(wsId: string, name: string, to: unknown): Promi
   if (restoring.has(key)) throw new HostedAppError(`${name} is being restored already.`, 409);
   restoring.add(key);
   try {
-    return await restoreTo(wsId, name, h, want, ours);
+    // One at a time with its deploys, here and wherever else (withApp: its pull and Locals' restart are a change to it).
+    return await withApp(wsId, name, "deploy", () => restoreTo(wsId, name, h, want, ours, author));
   } finally {
     restoring.delete(key);
   }
 }
 
-async function restoreTo(wsId: string, name: string, h: AppHosting, want: string, ours: () => boolean): Promise<{ app: HostedApp; restored?: string; said: string }> {
+async function restoreTo(wsId: string, name: string, h: AppHosting, want: string, ours: () => boolean, author: string): Promise<{ app: HostedApp; restored?: string; said: string }> {
   const failed = (e: unknown) => Promise.reject(restoreRefused(e));
   const wanted = await ingot.tree(wsId, name, want).catch(failed);
   held(ours);
@@ -5198,7 +6244,7 @@ async function restoreTo(wsId: string, name: string, h: AppHosting, want: string
   let made: string | undefined;
   let moved = false;
   for (;;) {
-    const r = await ingot.commit(wsId, name, { base: plan.head, message: `Restore ${name} to ${short(want)}`, changes: plan.changes }, authorOf(undefined)).catch(failed);
+    const r = await ingot.commit(wsId, name, { base: plan.head, message: `Restore ${name} to ${short(want)}`, changes: plan.changes }, author).catch(failed);
     held(ours);
     if ("id" in r) {
       made = r.id;

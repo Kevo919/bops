@@ -1,4 +1,4 @@
-import type { MemberAppAct, SharedApps, SharedGroup } from "@/cloud/protocol";
+import type { AppJobKind, MemberAppAct, SharedApps, SharedGroup } from "@/cloud/protocol";
 /**
  * Workspaces shared with the user (cloud/members.ts, lib/server/shared.ts): someone added them to one of
  * their Bops workspaces' Orgo projects, and they watch it here. With Write on a bot (the owner's choice,
@@ -9,8 +9,10 @@ import type { MemberAppAct, SharedApps, SharedGroup } from "@/cloud/protocol";
  * the server's memory alone (never in the user's state, never synced, never on disk), and it's shown in
  * place of the user's own workspace while it's open.
  */
+import { APPS_NAME } from "@/lib/apps-access";
 import { computerWords, computerWordsFor } from "@/lib/computer-words";
-import { askOwnersOnly, threadOwnersOnly } from "@/lib/member-access";
+import { askOwnersOnly, threadOwnersOnly, type Power, type PowerWho } from "@/lib/member-access";
+import type { MemberSend } from "@/lib/types";
 
 /** The roles in a workspace: the owner everything; an Admin every bot, its computer and its apps, all but deleting it; a Member what the owner picks. */
 export type SharedRole = "owner" | "admin" | "member";
@@ -57,8 +59,44 @@ export type SharedOpen = SharedWorkspace & {
   ownerOld?: true;
   /** The owner's computer's operating system (cloud/ws-slice.ts ownerPlatformOf): none when Bops Cloud doesn't say. */
   platform?: "win32" | "darwin" | "linux";
+  /**
+   * For an Admin the owner made the same as themself here ("Same as owner" in Team), once what that opens goes through
+   * (SharedWsSlice.coOwner): the window opens what's the owner's here, but deleting the workspace, handing it over, making
+   * someone the same as owner, and what's the owner's own (their Mac, phone, memory, keys for all their workspaces).
+   */
+  coOwner?: true;
+  /** For an Admin: the owner's Bops publishes for them (SharedWsSlice.adminPublish), so Your Apps shows Publish. */
+  adminPublish?: true;
+  /**
+   * For an Admin, or a Member with App secrets, at Your Apps Write: where an app publishes on GitHub, its Link and Bring in
+   * GitHub's changes, which the app's own computer does (SharedWsSlice.appGithub: the owner's Bops takes them).
+   */
+  appGithub?: true;
+  /**
+   * At Your Apps Write, in a workspace where everything goes through the cloud: the kinds of job its apps' own computers
+   * do now (SharedWsSlice.appJobs), so Your Apps shows only the buttons that go through and says "Sending to its computer".
+   */
+  appJobs?: AppJobKind[];
+  /** At Your Apps Write, for someone who may (an Admin, a Member with Remove apps): Remove app, a site or a left over (SharedWsSlice.appRemove). */
+  appRemove?: true;
   /** What the user did to them that the owner's Bops hasn't kept yet: on its way, waiting, or not gone and why. */
-  appActs?: { key: string; act: MemberAppAct; at: number; state: "sending" | "waiting" | "failed"; error?: string }[];
+  appActs?: { key: string; act: MemberAppAct; at: number; state: MemberSend["state"]; error?: string }[];
+  /** The same for a bot's How I work (bot-panel.tsx HowIWork). */
+  personaActs?: { key: string; botId: string; state: MemberSend["state"]; error?: string }[];
+  /** What they may change here (cloud/member-access.ts Power: an Admin every one, a Member the ones turned on for them in Team). */
+  can?: string[];
+  /** The owner's Bops takes their changes (SharedWsSlice.changes). */
+  changes?: true;
+  /** Their changes on their way to the owner's Mac, or that didn't go (with why): lib/server/change-relay.ts. */
+  changeActs?: { key: string; path: string; state: MemberSend["state"]; error?: string }[];
+  /**
+   * Keys (cloud/ws-slice.ts keysOf): the user manages this workspace's own keys and picks which bots use any key it sees
+   * (keys.tsx). `keyActs`: the owner's Bops takes those switches; without it they wait for its update.
+   */
+  keys?: true;
+  keyActs?: true;
+  /** A bot's key switched here that the owner's Bops hasn't kept yet: on its way, waiting, or not gone and why. */
+  keySends?: { key: string; botId: string; name: string; on: boolean; state: MemberSend["state"]; error?: string }[];
 };
 
 /** The id a shared workspace has in the window's state: its own Bops id could be the same as one of the user's ("ws_main"). */
@@ -105,6 +143,34 @@ export function browserLine(state: Viewing, bot: { id: string; name: string; run
   return "Its browser shows here once the owner turns on Use its computer for you.";
 }
 
+/**
+ * Whether a shared workspace's side panel has nothing of the owner's to show this viewer: a Member who sees no bot's
+ * browser there (seesBrowser), so a computer tab only says where the work shows (computer.tsx NoComputer). The window
+ * opens it closed then, and the owner's work going on doesn't open it (bops-app.tsx). An Admin keeps the computer's live
+ * view and the browser beside it, and a Member with a browser has it in place of the computer. False outside one.
+ */
+export const panelEmpty = (state: Viewing, bots: readonly { id: string; runsOn?: string }[]) =>
+  !!state.shared && state.shared.role !== "admin" && !bots.some((b) => seesBrowser(state, b));
+
+/**
+ * The workspace the side panel was last set for (`ws`: a shared one's id, null for the user's own), and, when going
+ * into it closed the panel (panelEmpty), whether it was open before (`was`; null: it wasn't closed for it).
+ */
+export type PanelHeld = { ws: string | null; was: boolean | null };
+
+/**
+ * The side panel across workspace switches (bops-app.tsx), or null for no change. Only a switch counts: going into a
+ * shared workspace whose panel would show nothing of the owner's (panelEmpty) closes it, and leaving puts it back as
+ * it was before. Any other switch leaves it as it is, as does anything that changes inside a workspace: the panel
+ * opened or closed by hand, or the owner giving the viewer a browser there (or taking it away).
+ */
+export function panelAfterSwitch(held: PanelHeld | null, state: Viewing & { bots: readonly { id: string; runsOn?: string }[] }, open: boolean): { held: PanelHeld; open: boolean } | null {
+  const ws = state.shared?.wsId ?? null;
+  if (ws === (held?.ws ?? null)) return null;
+  const before = held?.was ?? open;
+  return panelEmpty(state, state.bots) ? { held: { ws, was: before }, open: false } : { held: { ws, was: null }, open: before };
+}
+
 /** Who the owner's own words and doings are said by: "You" in the user's own workspace, "Owner" in one shared with them (they're never the user's). */
 export const ownerWho = (shared: SharedOpen | undefined) => (shared ? "Owner" : "You");
 
@@ -135,6 +201,30 @@ export const ownerWords = (state: Viewing) => computerWordsFor(ownerPlatform(sta
 /** "your Mac" to the owner (this computer's words go over it where it's shown), the owner's computer, named as it is, in a shared workspace. */
 export const yourMac = (state: Viewing) => (state.shared ? computerWords("the owner's Mac", ownerPlatform(state)) : "your Mac");
 /**
+ * Whether the user may change something that needs `power` (cloud/member-access.ts Power) in the workspace open: always in their own;
+ * in one shared with them, when it's theirs there (an Admin has every one, a Member the ones turned on for them in Team)
+ * and the owner's Bops takes changes. `soon`: theirs, with the owner's Bops not yet new enough (the window says so).
+ */
+/**
+ * Who the viewer is for an Admin power (cloud/member-access.ts adminMay): an Admin the owner's Bops takes acts from, with
+ * their switches too once the owner's Bops takes those (a Member with The owner's Mac on answers its asks).
+ */
+export const powerWho = (state: Viewing): PowerWho => ({
+  admin: adminActs(state),
+  ...(state.shared?.changes ? { can: Object.fromEntries((state.shared.can ?? []).map((p) => [p, true])) as Partial<Record<Power, true>> } : {}),
+});
+
+/**
+ * Whether the viewer works on a shared workspace's skills in Knowledge, Skills (lib/server/shared-skills.ts: orgo-web with
+ * their own Orgo key, which checks again): an Admin, everything but labels. The one rule the window and the server both
+ * read. A Member with Memory and skills (Power "memory") comes next, once orgo-web lets them write and says so: here.
+ */
+export const sharedSkillsWho = (s: { role?: SharedRole; can?: readonly string[] } | null | undefined): boolean => s?.role === "admin";
+
+export const mayChange = (state: Viewing, power: Power, { soon = false } = {}) =>
+  !state.shared || (!!state.shared.can?.includes(power) && (soon || state.shared.changes === true));
+
+/**
  * Whether the viewer may act in a shared workspace for these bots: every one at Write (a group with one at Read
  * stays watch only). Never in the user's own, where everything's theirs and nothing goes through Bops Cloud.
  */
@@ -163,6 +253,9 @@ export function saidName(m: { role: string; member?: { userId: string; name: str
   return who === null ? null : who === "you" ? "You" : who === "owner" ? "Owner" : who.name;
 }
 
+/** Whether the viewer is a co-owner of the shared workspace open, and what that opens goes through (SharedOpen.coOwner). False in their own. */
+export const coOwnerHere = (state: Viewing) => state.shared?.role === "admin" && state.shared.coOwner === true;
+
 /** Whether the viewer is an Admin of the shared workspace open whose acts the owner's Bops takes (SharedOpen.adminActs). */
 export const adminActs = (state: Viewing) => state.shared?.role === "admin" && state.shared.adminActs === true;
 
@@ -190,7 +283,7 @@ export const OWNER_OR_ADMIN_LINE = "Only the owner or an Admin can answer this."
 export const OWNER_UPDATE_LINE = "The owner's Bops needs an update before you can answer this.";
 /** An OK to give on the owner's own phone. */
 export const OWNER_PHONE_LINE = "Only the owner can approve this on their phone.";
-/** A payment at the screen: it spends the owner's money. */
+/** A payment at the screen: it spends the owner's money, so it's theirs, or a co-owner's (coOwnerHere). */
 export const OWNER_PAY_LINE = "Only the owner can pay.";
 /** A thread on the owner's Mac (threadOwnersOnly). */
 export const ON_MAC_LINE = "This runs on the owner's Mac. Only the owner can tell it more.";
@@ -198,10 +291,17 @@ export const ON_MAC_LINE = "This runs on the owner's Mac. Only the owner can tel
 export const NO_COMPUTER_LINE = "This runs on the bot's computer, and the owner hasn't let you use it.";
 /** What only an Admin does (cloud/protocol.ts ADMIN_ONLY). */
 export const ADMIN_LINE = "Only the owner or an Admin can do this.";
-/** Under an answer on its way while the owner's Bops is shut: it goes when it opens (as long as the ask waits). */
-export const ANSWER_WAITS_LINE = "The owner's Bops is closed. Your answer goes when it opens.";
-/** Under a reply or Dismiss on its way while it's shut: those wait only a while (cloud/protocol.ts MEMBER_ACT_MS), then say they didn't go. */
-export const REPLY_WAITS_LINE = "Waiting for the owner's Bops to open.";
+/** On one of the owner's own keys (for all their workspaces, or another of theirs): a bot's switch turns it off, never on. */
+export { OWNERS_KEY_LINE } from "@/cloud/protocol";
+/** In a shared workspace, for someone without Keys (cloud/protocol.ts MEMBER_NO_KEYS): who gives it. */
+export const KEYS_GIVEN_LINE = "The owner or an Admin can give you Keys.";
+/**
+ * Under an answer on its way while the owner's Bops is shut: it goes when it opens (as long as the ask waits). Said of the
+ * workspace's Mac, never "the owner": the person reading can't act on them (nor on the lines below).
+ */
+export const ANSWER_WAITS_LINE = "The workspace's Mac is closed. Your answer goes when it opens.";
+/** Under anything else on its way while it's shut (a message, a reply, How I work, an app's act): those wait only a while (cloud/protocol.ts MEMBER_ACT_MS), then say they didn't go. */
+export const REPLY_WAITS_LINE = "Waiting for the workspace's Mac to open.";
 /** The owner's app work (a thread on an app), for someone without Your Apps at Write (cloud/members.ts APP_WORK). */
 export const APP_WORK_LINE = "This is app work. Ask the owner for Write on Your Apps to answer it.";
 
@@ -232,7 +332,7 @@ export function askAnswerer(state: Viewing & { sessions?: readonly { id: string;
   if (!state.shared) return "you";
   if (readOnly(state, [a.botId])) return readOnlyLine([a.botId], state.shared.levels);
   const t = a.threadId ? state.sessions?.find((x) => x.id === a.threadId) : undefined;
-  if (askOwnersOnly(a, t, adminActs(state))) return ownersLine(state);
+  if (askOwnersOnly(a, t, powerWho(state))) return ownersLine(state);
   if (appWorkBlocked(state, t)) return APP_WORK_LINE;
   if (t && !reachesComputer(state, t)) return NO_COMPUTER_LINE;
   return "you";
@@ -244,11 +344,11 @@ export const answersAsk = (state: Parameters<typeof askAnswerer>[0], a: Paramete
 /**
  * Whether the viewer does a screen ask themselves: the owner always; an Admin of a shared workspace for a sign in, a code,
  * a captcha or a page error, when they have Write on the bot and its computer's screen is theirs to see and control
- * (computer.tsx SharedScreen). A payment stays the owner's: it spends the owner's money.
+ * (computer.tsx SharedScreen). A payment is the owner's and a co-owner's alone: it spends the owner's money.
  */
 export function screenAskMine(state: Viewing & { bots: readonly { id: string; runsOn?: string }[] }, botId: string, blocker: string): boolean {
   if (!state.shared) return true;
-  if (state.shared.role !== "admin" || blocker === "payment" || !canAct(state, [botId])) return false;
+  if (state.shared.role !== "admin" || (blocker === "payment" && !coOwnerHere(state)) || !canAct(state, [botId])) return false;
   const bot = state.bots.find((x) => x.id === botId);
   return !!bot && bot.runsOn !== "mac" && !!state.shared.screens?.includes(botId);
 }
@@ -256,16 +356,16 @@ export function screenAskMine(state: Viewing & { bots: readonly { id: string; ru
 /**
  * Who answers what a thread waits on (lib/asks.ts askKind: a sign in or check at its screen, its brain's sign in, a
  * failure, an OK on a phone, a safety OK, or its question), as askAnswerer: "you", or the line in place of its buttons.
- * A payment and an OK on the owner's phone are the owner's alone; a brain's sign in too (its key or plan is theirs); a
+ * A payment is the owner's and a co-owner's; an OK on the owner's phone the owner's alone; a brain's sign in too (its key or plan is theirs); a
  * thread on the owner's Mac takes nobody else's words; a check at the screen is an Admin's at the shared screen
  * (screenAskMine); the rest is a reply, for anyone with Write on its bot (and Use its computer where it runs on one).
  */
 export function threadAnswerer(state: Viewing & { bots: readonly { id: string; runsOn?: string }[] }, s: { botId: string; runsOn?: string; blocker?: string; app?: unknown }, kind?: string): Answerer {
   if (!state.shared) return "you";
-  if (s.blocker === "payment") return OWNER_PAY_LINE;
+  if (s.blocker === "payment" && !coOwnerHere(state)) return OWNER_PAY_LINE;
   if (kind === "elsewhere") return OWNER_PHONE_LINE;
   if (readOnly(state, [s.botId])) return readOnlyLine([s.botId], state.shared.levels);
-  if (threadOwnersOnly(s, adminActs(state))) return ownerWords(state)(ON_MAC_LINE);
+  if (threadOwnersOnly(s, powerWho(state))) return ownerWords(state)(ON_MAC_LINE);
   if (kind === "brain") return OWNER_ONLY_LINE;
   if (appWorkBlocked(state, s)) return APP_WORK_LINE;
   if (s.blocker) return screenAskMine(state, s.botId, s.blocker) ? "you" : state.shared.role === "admin" ? OWNER_ONLY_LINE : ownersLine(state);
@@ -311,7 +411,8 @@ export const SHARED_SCREEN_WORDS = {
  */
 export function ownerVoice(text: string, keep: readonly string[] = []): string {
   // Quoted spans at odd places, as said, and what `keep` names (a thread's title), as written: only what's around them is Bops' line.
-  const kept = keep.filter((k) => k.trim()).map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  // Your Apps too: it's the page's name for everyone (lib/apps-access.ts APPS_NAME), never the owner's "your".
+  const kept = [...keep, APPS_NAME].filter((k) => k.trim()).map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   // (What `keep` names first: one that starts with a quote of its own is kept whole, not cut at its first inner quote.)
   // A web address is never Bops' words either ("Read https://example.com/what-you-need-to-know", "Stopped watching your-bank.com").
   const spans = new RegExp(`(${kept.length ? `${kept.join("|")}|` : ""}“[^”]*”|"[^"\n]*"|https?:\\/\\/[^\\s"“”]+|\\b[\\w-]+(?:\\.[\\w-]+)*\\.[A-Za-z]{2,}\\b(?:\\/[^\\s"“”]*)?)`);
@@ -354,5 +455,14 @@ export function ownerCall(text: string): string {
     .replace(/^You: /gm, "Owner: ");
 }
 
-/** A bot's line Bops wrote for it (out of AI credit), as a viewer reads it: what to do about the owner's credit is the owner's (ownerVoice). */
-export const ownerCredit = (text: string) => (/^I'm out of (?:AI|Orgo) credit, so I've stopped\./.test(text) ? text.replace(/\s*(?:Upgrade|Add credit) in Settings to [^.]*\.?$/, "") : text);
+/** What a teammate reads in place of the owner's "Add credit in Settings": whose credit it is, and who can add more. */
+export const OWNER_CREDIT_LINE = "It's the owner's credit: only they can add more.";
+
+/**
+ * A bot's line Bops wrote for it (out of AI credit), as a viewer reads it: what to do about the owner's credit is the
+ * owner's (ownerVoice), so it says whose credit it is and who can add more (OWNER_CREDIT_LINE).
+ */
+export const ownerCredit = (text: string) =>
+  /^I'm out of (?:AI|Orgo) credit, so I've stopped\./.test(text) && !text.includes(OWNER_CREDIT_LINE)
+    ? `${text.replace(/\s*(?:Upgrade|Add credit) in Settings to [^.]*\.?$/, "")} ${OWNER_CREDIT_LINE}`
+    : text;

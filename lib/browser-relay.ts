@@ -1,5 +1,6 @@
 import WebSocket from "ws";
-import { isBrowserMethod, POINTER_KINDS, type BrowserActivity, type BrowserFrameMeta, type BrowserPerson, type BrowserPointer, type BrowserToRunner, type RunnerToBrowser } from "@/cloud/protocol";
+import { probeInput, probeTiming } from "@/cloud/browser-probe";
+import { isBrowserMethod, POINTER_KINDS, type BrowserActivity, type BrowserFrameMeta, type BrowserPerson, type BrowserPointer, type BrowserTab, type BrowserToRunner, type RunnerToBrowser } from "@/cloud/protocol";
 
 /**
  * The bot's browser, relayed (cloud/protocol.ts "The bot's browser"). Runs where the bot's Chrome is: in a computer's
@@ -22,12 +23,16 @@ import { isBrowserMethod, POINTER_KINDS, type BrowserActivity, type BrowserFrame
  *   say the bot is browsing before anyone watches (nothing is captured for that).
  * - In control, they send CDP input: only BROWSER_METHODS, each with its parameters checked (cleanInput: a page to
  *   go to is http or https only). Anything else is refused here, whatever Bops Cloud passed on.
+ * - Its tabs: a captured screen's Chrome's tabs ("tabs": id, title, address, oldest first, and which is in front) go to
+ *   its viewers as they change. In control, a person opens a new tab at a page, switches to or closes a tab it listed
+ *   (through the DevTools address, never a CDP session on the browser), and handing back puts the tab the bot had in
+ *   front when they took over in front again, so the bot carries on where it was.
  * - Where the pointer goes: while captured, the page's own trusted pointer events (moves at most 30 a second, presses,
  *   releases, scrolls) are watched from a world of the relay's own (POINTER_WORLD) that the page's scripts can't see
  *   or reach, and each goes to the viewers labelled with who drove it: the person in control, else the bot. So the bot's
  *   cursor shows however it moves (xdotool on the screen, Playwright over CDP), and so does a person's. Never kept.
  *
- * It imports only `ws` and the protocol, so plain Node runs it (the stand-in) as well as the Next server.
+ * Its dependencies are `ws`, the protocol and optional safe timing logs; plain Node runs it as well as Next.
  */
 
 export { BOPS_DEVICE_HEADER as DEVICE_HEADER } from "@/cloud/protocol";
@@ -183,13 +188,28 @@ export function cleanInput(method: string, params: unknown): Record<string, unkn
       } catch {
         return null;
       }
-      return u.protocol === "http:" || u.protocol === "https:" ? { url: u.href } : null;
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      // Never the ports of this computer's own DevTools, Bops or the relay, on any host: a page there acts on the browser
+      // past these rules, and too many names reach this computer to tell them apart (localhost., *.localhost, any 127
+      // address, an IPv4 in IPv6, a public name pointed here).
+      const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+      if (port === 3210 || port === 8897 || (port >= 9200 && port <= 9399)) return null;
+      return { url: u.href };
     }
     case "Page.reload":
       return {};
     case "Page.navigateToHistoryEntry": {
       const entryId = int(p.entryId, 0, 2 ** 31 - 1);
       return entryId === undefined ? null : { entryId };
+    }
+    case "Target.createTarget": {
+      const page = cleanInput("Page.navigate", { url: p.url });
+      return page ? { url: page.url } : null;
+    }
+    case "Target.activateTarget":
+    case "Target.closeTarget": {
+      const targetId = str(p.targetId, 64);
+      return targetId && /^[A-Za-z0-9]+$/.test(targetId) ? { targetId } : null;
     }
   }
   return null;
@@ -204,6 +224,16 @@ const isTab = (t: Target) => t.type === "page" && !/^(devtools|chrome-extension|
 async function tabsOf(port: number): Promise<Target[]> {
   const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3_000) });
   return ((await res.json()) as Target[]).filter(isTab);
+}
+
+/** The tabs a screen's browser may have for a person to open another, and that a viewer is told of: at most this many. */
+const TABS_MAX = 20;
+
+
+/** One of Chrome's DevTools address calls on a screen (a new tab, a switch, a close): it said yes, or why not. */
+async function devtools(port: number, path: string, method: "GET" | "PUT" = "GET"): Promise<void> {
+  const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, signal: AbortSignal.timeout(5_000) });
+  if (!res.ok) throw new Error("The browser didn't do that.");
 }
 
 /** A CDP session on one tab: calls answered by id, events by name. */
@@ -274,7 +304,16 @@ class Screen {
   /** What the bot is doing with this screen's browser, and which bot (Relay.activity); null till it says. */
   doing: { bot: string; step: BrowserActivity["step"]; signIn: string | null; waiting: boolean } | null = null;
   private said = "";
-  last: { frame?: { data: string; meta: BrowserFrameMeta }; page?: { url: string; title: string; back: number | null } } = {};
+  last: { frame?: { data: string; meta: BrowserFrameMeta }; page?: { url: string; title: string; back: number | null }; tabs?: { tabs: BrowserTab[]; front: string | null } } = {};
+  /** The order tabs were first seen in (a viewer's strip never reorders as the front changes), numbered as they come. */
+  private seen = new Map<string, number>();
+  private seenNext = 0;
+  /** The tab in front when someone took control: in front again once they hand back. */
+  private botTab: string | null = null;
+  /** Putting the bot's tab in front after a hand back, until done. */
+  private restoring: Promise<void> | null = null;
+  /** Tab acts one at a time, so two new tabs at once never pass the cap together. */
+  private acting: Promise<void> = Promise.resolve();
   framesSent = 0;
   readonly display: number;
   private port: () => number | null;
@@ -333,6 +372,7 @@ class Screen {
       const tabs = await tabsOf(port).catch(() => [] as Target[]);
       const top = tabs[0];
       if (!top) return;
+      this.sayTabs(tabs);
       if (this.tab === top.id && this.cdp && !this.cdp.closed) {
         const page = this.last.page;
         if (page && page.title !== top.title) this.page({ ...page, title: top.title });
@@ -352,6 +392,7 @@ class Screen {
         void cdp.send("Page.screencastFrameAck", { sessionId: p.sessionId }).catch(() => {});
         if (this.cdp !== cdp) return;
         const frame = { data: String(p.data ?? ""), meta: p.metadata as BrowserFrameMeta };
+        probeTiming("source_frame", { timestamp: frame.meta.timestamp, bytes: Buffer.byteLength(frame.data, "base64") });
         this.last.frame = frame;
         if (this.watchers().length && this.relay.send({ t: "frame", bots: this.watchers(), ...frame }, true)) this.framesSent++;
       });
@@ -420,6 +461,7 @@ class Screen {
   /** What a viewer who just came sees at once: the latest frame and page, and who has control. */
   catchUp(bots: string[]) {
     if (this.last.page) this.relay.send({ t: "page", bots, ...this.last.page });
+    if (this.last.tabs) this.relay.send({ t: "tabs", bots, ...this.last.tabs });
     if (this.last.frame && this.relay.send({ t: "frame", bots, ...this.last.frame }, true)) this.framesSent++;
     this.relay.send({ t: "control", bots, by: this.controller?.who ?? null });
   }
@@ -427,16 +469,29 @@ class Screen {
   setController(next: { who: BrowserPerson; bot: string } | null) {
     const was = this.controller;
     this.controller = next;
+    if (next && !was) this.botTab = this.last.tabs?.front ?? this.tab;
     if (this.watchers().length) this.relay.send({ t: "control", bots: this.watchers(), by: next?.who ?? null });
     if (next) this.relay.onControl(next.bot, this.display, next.who, was?.who ?? null);
     else if (was) {
-      this.relay.onControl(was.bot, this.display, null, was.who);
-      for (const w of this.waiters.splice(0)) w();
-      this.sayDoing();
+      // Handed back: what they'd asked of the tabs done, the bot's own tab in front again, then the bot goes on (its
+      // thread, and any step waiting).
+      const restoring = this.acting
+        .then(() => this.backToBotTab())
+        .catch(() => {})
+        .finally(() => {
+          if (this.restoring === restoring) this.restoring = null;
+          if (this.controller) return;
+          this.relay.onControl(was.bot, this.display, null, was.who);
+          for (const w of this.waiters.splice(0)) w();
+          this.sayDoing();
+        });
+      this.restoring = restoring;
     }
   }
 
   whenFree(): Promise<void> {
+    // Handed back but the bot's own tab not in front yet: once it is.
+    if (!this.controller && this.restoring) return this.restoring.then(() => this.whenFree());
     if (!this.controller) return Promise.resolve();
     const freed = new Promise<void>((r) => this.waiters.push(r));
     this.sayDoing();
@@ -454,8 +509,55 @@ class Screen {
   }
 
   input(method: string, params: Record<string, unknown>) {
+    if (method.startsWith("Target.")) return this.tabAct(method, params);
     if (!this.cdp || this.cdp.closed) return Promise.reject(new Error("The page isn't there right now."));
     return this.cdp.send(method, params);
+  }
+
+  /** The browser's tabs, to its viewers when they change: oldest first (as first seen), at most TABS_MAX, and the one in front. */
+  private sayTabs(tabs: Target[]) {
+    for (const t of tabs) if (!this.seen.has(t.id)) this.seen.set(t.id, this.seenNext++);
+    const open = new Set(tabs.map((t) => t.id));
+    for (const id of this.seen.keys()) if (!open.has(id)) this.seen.delete(id);
+    const listed = [...tabs].sort((a, b) => this.seen.get(a.id)! - this.seen.get(b.id)!).slice(0, TABS_MAX);
+    const next = { tabs: listed.map((t) => ({ id: t.id, title: t.title.slice(0, 200), url: t.url.slice(0, 2048) })), front: tabs[0]?.id ?? null };
+    if (JSON.stringify(next) === JSON.stringify(this.last.tabs)) return;
+    this.last.tabs = next;
+    if (this.watchers().length) this.relay.send({ t: "tabs", bots: this.watchers(), ...next });
+  }
+
+  /** A person's tab act: a new tab at a page, or a switch to or close of a tab this screen listed. The capture follows at once. */
+  private tabAct(method: string, params: Record<string, unknown>): Promise<void> {
+    const run = this.acting.then(() => this.tabActNow(method, params));
+    this.acting = run.catch(() => {});
+    return run;
+  }
+
+  private async tabActNow(method: string, params: Record<string, unknown>) {
+    const port = this.port();
+    if (port === null) throw new Error("The page isn't there right now.");
+    if (method === "Target.createTarget") {
+      if ((await tabsOf(port)).length >= TABS_MAX) throw new Error(`${TABS_MAX} tabs are open. Close one first.`);
+      await devtools(port, `/json/new?${encodeURIComponent(String(params.url))}`, "PUT");
+    }
+    else {
+      const id = String(params.targetId);
+      if (!(await tabsOf(port)).some((t) => t.id === id)) throw new Error("That tab isn't open.");
+      await devtools(port, `/json/${method === "Target.activateTarget" ? "activate" : "close"}/${id}`);
+    }
+    await this.attach();
+  }
+
+  /** Hand back: the tab the bot had in front when they took over is in front again (if it's still open). */
+  private async backToBotTab() {
+    const id = this.botTab;
+    this.botTab = null;
+    const port = this.port();
+    if (!id || port === null) return;
+    const tabs = await tabsOf(port).catch(() => [] as Target[]);
+    if (tabs[0]?.id === id || !tabs.some((t) => t.id === id)) return;
+    await devtools(port, `/json/activate/${id}`).catch(() => {});
+    await this.attach();
   }
 }
 
@@ -575,7 +677,7 @@ class RelayCore {
 
   private heard(m: BrowserToRunner) {
     if (!m || typeof m !== "object" || typeof m.bot !== "string") return;
-    if (m.t === "watch") return this.watch(m.bot, Array.isArray(m.viewers) ? m.viewers : []);
+    if (m.t === "watch") return this.watch(m.bot, Array.isArray(m.viewers) ? m.viewers : [], m.joined === true);
     const sc = this.screenOf(m.bot);
     if (!sc) return m.who && this.refuse(m.bot, m.who.id, "Its browser isn't open right now.");
     if (m.t === "take") {
@@ -589,16 +691,17 @@ class RelayCore {
       return;
     }
     if (m.t === "input") {
+      probeInput("runner_got", m.method, m.params);
       if (!isBrowserMethod(m.method)) return this.refuse(m.bot, m.who.id, "The browser tab can't do that.");
       if (sc.controller?.who.id !== m.who.id) return this.refuse(m.bot, m.who.id, "Take over first.");
       const params = cleanInput(m.method, m.params);
-      if (!params) return this.refuse(m.bot, m.who.id, m.method === "Page.navigate" ? "Only http and https addresses open here." : "That input isn't allowed.");
+      if (!params) return this.refuse(m.bot, m.who.id, m.method === "Page.navigate" || m.method === "Target.createTarget" ? "Only http and https addresses open here." : "That input isn't allowed.");
       void sc.input(m.method, params).catch((e: Error) => this.refuse(m.bot, m.who.id, e.message));
     }
   }
 
   /** Who watches a bot's browser now: its screen captured while anyone does; a person in control who left hands it back. */
-  private watch(bot: string, viewers: BrowserPerson[]) {
+  private watch(bot: string, viewers: BrowserPerson[], joined: boolean) {
     const had = this.screenOf(bot);
     const want = viewers.length ? this.screen(this.botScreen.get(bot) ?? this.o.screenFor(bot) ?? this.o.screens()[0]?.display ?? -1) : null;
     if (had && had !== want) {
@@ -613,8 +716,9 @@ class RelayCore {
     this.botScreen.set(bot, want.display);
     want.watch();
     if (want.controller && !want.watchedBy(want.controller.who.id)) want.setController(null);
-    // Someone new: they see the screen at once, not at its next paint.
-    if (viewers.some((v) => !before.some((b) => b.id === v.id))) want.catchUp([bot]);
+    // Someone new, or a stream just opened (someone already watching, on another Mac or window): they see the screen at
+    // once, not at its next paint.
+    if (joined || viewers.some((v) => !before.some((b) => b.id === v.id))) want.catchUp([bot]);
   }
 
   status() {

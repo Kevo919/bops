@@ -47,6 +47,11 @@ registerHooks({
   },
 });
 
+// Initialize React before the client graph: CJS icon imports can otherwise see a partial React module under Node hooks.
+await import("react");
+await import("react/jsx-runtime");
+
+
 // A window, enough of one (nothing here runs effects: it's rendered to HTML).
 globalThis.window = globalThis;
 globalThis.location = { origin: "http://localhost:3210" };
@@ -63,11 +68,11 @@ globalThis.fetch = async (input, init = {}) => {
   return Response.json({ ok: true });
 };
 
-const { SharedCopy, viewState, GONE, actWith, ACT_EXPIRED, ACT_ACCESS_CHANGED, ACT_TOO_LONG } = await import(`${rootUrl}/lib/server/shared-core.ts`);
+const { SharedCopy, viewState, GONE, actWith, ACT_EXPIRED, ACT_ACCESS_CHANGED, ACT_TOO_LONG, CLOUD_ACT_EXPIRED } = await import(`${rootUrl}/lib/server/shared-core.ts`);
 const { needsYou, repliedSince } = await import(`${rootUrl}/lib/asks.ts`);
 const { duePings } = await import(`${rootUrl}/lib/pings.ts`);
 const { LiveSubscriber, RemoteMoods } = await import(`${rootUrl}/lib/server/live-core.ts`);
-const { readOnlyLine, sharedWsId, sharedBy, roleLabel, canAct, readOnly, saidBy, seesBrowser, browserLine } = await import(`${rootUrl}/lib/shared.ts`);
+const { readOnlyLine, sharedWsId, sharedBy, roleLabel, canAct, readOnly, saidBy, seesBrowser, browserLine, panelEmpty, panelAfterSwitch } = await import(`${rootUrl}/lib/shared.ts`);
 const { viewOnly, callAllowed } = await import(`${rootUrl}/components/app/view-only.ts`);
 const { WorkspaceSwitcher, Sidebar } = await import(`${rootUrl}/components/app/sidebar.tsx`);
 const { ChatView, ThreadSheet } = await import(`${rootUrl}/components/app/chat-view.tsx`);
@@ -91,7 +96,8 @@ const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
 };
 const noop = () => {};
-const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;|&apos;/g, "'").replace(/\s+/g, " ");
+// A <wbr> (a place an address may wrap, chat-view.tsx AddressBreaks) is no text, so it's no space.
+const text = (html) => html.replace(/<wbr\/?>/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;|&apos;/g, "'").replace(/\s+/g, " ");
 
 /* ---------------- Fixtures ---------------- */
 
@@ -570,6 +576,13 @@ await check("while a shared workspace is open, what its bots wait on the owner's
   assert.match(src, /const answerer = threadAnswerer\(state, s, kind\);/);
   // A reply from the window never goes while a shared workspace is open (their own Bops has none of the owner's requests to answer either: test-members.mjs).
   assert.equal(callAllowed("POST", "/api/apps/approvals"), false, "a member's reply never leaves the window");
+  // Keys go: the keys routes act on the shared workspace's own keys while it's open (lib/server/shared-keys.ts), so someone
+  // with Keys adds, replaces, removes and switches them from Logins or a key card. Every other write still doesn't.
+  for (const [method, path] of [["POST", "/api/keys"], ["PATCH", "/api/keys"], ["DELETE", "/api/keys/NOTION_API_KEY?scope=workspace"], ["POST", "/api/keys/reveal"]])
+    assert.equal(callAllowed(method, path), true, `${method} ${path}`);
+  assert.equal(callAllowed("POST", "/api/keysmith"), false);
+  const routes = ["route.ts", "[name]/route.ts", "reveal/route.ts"].map((f) => readFileSync(`${rootPath}/app/api/keys/${f}`, "utf8"));
+  assert.ok(routes.every((src) => /sharedOpen\(\)/.test(src)), "each keys route takes the shared workspace's path while one is open");
 });
 
 await check("while a shared workspace is open, the user's own news still chimes: the window is sent what of theirs is worth it", async () => {
@@ -587,6 +600,14 @@ await check("while a shared workspace is open, the user's own news still chimes:
   const src = readFileSync(`${rootPath}/components/app/bops-app.tsx`, "utf8");
   assert.match(src, /const due = state\.shared \? \(state\.ownPings \?\? \[\]\) : duePings\(state\);/);
   assert.ok(!/if \(!state \|\| state\.shared\) return;\n\s*const due/.test(src), "it no longer stops for a shared workspace");
+});
+
+await check("an Admin's window has the workspace's switch as Bops Cloud mirrors it: chatOn, chatAuto, and chatAutoOff where it won't come back on", () => {
+  const withSwitch = (workspace) => ({ ...cloudState(), state: { ...cloudState().state, workspace: { id: "ws_main", name: "Acme", createdAt: 1, ...workspace } } });
+  const ws = (workspace) => viewState(own(), { ...listed, wsId: WS }, withSwitch(workspace), {}).workspaces.find((w) => w.id === WS);
+  assert.deepEqual([ws({ chatOn: "mac", chatAutoOff: true }).chatOn, ws({ chatOn: "mac", chatAutoOff: true }).chatAutoOff], ["mac", true]);
+  assert.equal(ws({ chatOn: "mac" }).chatAutoOff, undefined, "a Bops Cloud from before says nothing: the switch as it was");
+  assert.equal(ws({ chatOn: "mac", chatAutoOff: "yes" }).chatAutoOff, undefined, "only true counts");
 });
 
 await check("nothing of a shared workspace is ever written into the user's state, saved or synced", () => {
@@ -890,6 +911,37 @@ const READ_ONLY_LINES = [
 ];
 const yous = (html, ...allowed) => (html.match(/[^<>"]*\b(you|your|yours|yourself)\b[^<>"]*/gi) ?? []).filter((x) => ![...allowed, ...READ_ONLY_LINES].some((a) => x.includes(a)));
 
+await check("a bot's localhost link in a shared workspace is text saying it opens only on the bot's computer, and a thread's title is in plain words; in the user's own the link opens", async () => {
+  const { LocalOnly, OpenInBrowser } = await import(`${rootUrl}/components/app/panel-tabs.tsx`);
+  const state = everythingState();
+  state.sessions = [...state.sessions, { ...state.sessions[0], id: "local", title: "Run Trail Guides Local", status: "running", createdAt: 8 }];
+  state.messages = [...state.messages, { id: "m-local", chatId: "bot:boppy", role: "bot", botId: "boppy", text: "It runs. [Open the preview](http://localhost:3101/) or go to http://127.0.0.1:3101/start, or http://localhost:3000?view=home#cover now. Not http://localhost.example.com/ but http://localhost:3000. And http://localhost.", at: 10, sessionIds: ["local"] }];
+  const shared = renderToStaticMarkup(h(LocalOnly.Provider, { value: state.bots }, h(ChatView, chatProps(state, "bot:boppy"))));
+  // (localhost.example.com is another host, a public one: since bare addresses are links, it may be one.)
+  assert.ok(!/href="http:\/\/(localhost|127\.0\.0\.1)(?=[:/"?#])/.test(shared), "no link that would open the viewer's own localhost");
+  assert.match(text(shared), /Open the preview \(opens only on Dana's Boppy's computer\) or go to http:\/\/127\.0\.0\.1:3101\/start \(opens only on Dana's Boppy's computer\) ?, or/, "a comma after it stays the sentence's");
+  assert.match(text(shared), /http:\/\/localhost:3000\?view=home#cover \(opens only on Dana's Boppy's computer\) now\./, "a query and a fragment stay with the address");
+  assert.match(text(shared), /Not http:\/\/localhost\.example\.com\//);
+  assert.match(text(shared), /but http:\/\/localhost:3000 \(opens only on Dana's Boppy's computer\) ?\. And http:\/\/localhost \(opens only on Dana's Boppy's computer\) ?\./, "a full stop after the port or the host ends the address");
+  assert.ok(!/localhost\.example\.com\/? ?\(opens only/.test(text(shared)) && !/localhost \(opens only[^)]*\)\.example/.test(text(shared)), "another host is left alone");
+  assert.match(text(shared), /Run Trail Guides on its computer/, "the thread's chip");
+  assert.ok(!/Run Trail Guides Local/.test(text(shared)));
+  // Someone who may use the bot's browser there (an Admin, or a Member with Write and Use its computer) opens it in that
+  // browser, as before: the link stays a link, with nothing said after it.
+  const browsing = renderToStaticMarkup(h(LocalOnly.Provider, { value: state.bots }, h(OpenInBrowser.Provider, { value: { may: (botId) => botId === "boppy", open: () => {} } }, h(ChatView, chatProps(state, "bot:boppy")))));
+  assert.match(browsing, /href="http:\/\/localhost:3101\/"/, "a link they open in the bot's browser");
+  assert.ok(!/opens only on/.test(browsing), browsing.match(/[^>]*opens only on[^<]*/)?.[0]);
+  // The user's own (no LocalOnly): the link is a link, as always (it opens the bot's preview beside the chat).
+  const mine = renderToStaticMarkup(h(ChatView, chatProps(state, "bot:boppy")));
+  assert.match(mine, /href="http:\/\/localhost:3101\/"/);
+  assert.ok(!/opens only on/.test(mine));
+  // The window gives it in a shared workspace only.
+  const app = readFileSync(`${rootPath}/components/app/bops-app.tsx`, "utf8");
+  assert.match(app, /<LocalOnly\.Provider value=\{state\.shared \? state\.bots : null\}>/);
+  // The owner's localhost link keeps Local by the same test as everywhere (a query or fragment after the port too).
+  assert.match(app, /!\(url && !state\.shared && isLocalLink\(url\)\)/);
+});
+
 await check("nothing in a shared workspace's open chat says the owner's as the viewer's or asks them to chat: its header, an empty chat, a text's or email's note, a thread's chip, sheet and asks", () => {
   const state = everythingState();
   const chat = renderToStaticMarkup(h(ChatView, chatProps(state, "bot:boppy")));
@@ -990,12 +1042,15 @@ await check("Bops' own lines in the owner's voice read as the owner's in a share
     { id: "t4", chatId: "bot:boppy", role: "system", text: "Running “Pay invoice” in the cloud (you texted it) · say “run it on my Mac” to change that", at: 7, sessionIds: ["noted", "stopped"] },
     { id: "t5", chatId: "bot:boppy", role: "system", text: "Linked your phone +1 (415) 555-0100 to Dana's Boppy's number +1 (628) 555-0199: it texted first, so calls and texts from it count as you now.", at: 8 },
     { id: "t6", chatId: "bot:boppy", role: "bot", botId: "boppy", text: "Sent you the list", at: 9 },
+    // Your Apps is the page's name for everyone (lib/apps-access.ts APPS_NAME), not the owner's "your": it stays as named.
+    { id: "t7", chatId: "bot:boppy", role: "bot", botId: "boppy", bops: true, appNote: true, text: "Published is as it was: say publish, or press Publish in Your Apps, to put what Preview serves on its domain once it looks right.", at: 10 },
   ];
   // The viewer's own credit is out: their bots, not the owner's.
   const state = viewState({ ...own(), credits: { out: true, at: 1 } }, { ...listed, role: "member", wsId: WS }, c, {});
   const chat = renderToStaticMarkup(h(ChatView, chatProps(state, "bot:boppy")));
-  assert.deepEqual(yous(chat, "Sent you the list"), []);
+  assert.deepEqual(yous(chat, "Sent you the list", "press Publish in Your Apps"), []);
   const ct = text(chat);
+  assert.ok(ct.includes("press Publish in Your Apps, to put what Preview serves") && !ct.includes("owner's Apps"), ct);
   for (const said of ["The owner took over from Dana's Boppy · paused Buy tickets", "Texted the owner: the invoice is paid", "Dana's Boppy didn't send it: the owner said no", "Running “Pay invoice” in the cloud (the owner texted it)", "Linked the owner's phone to Dana's Boppy's number"]) assert.ok(ct.includes(said), `${said} | ${ct}`);
   assert.ok(!/run it on my Mac|555-0100|Out of AI credit/.test(ct), ct);
   const sheetOf = (id) => renderToStaticMarkup(h(ThreadSheet, { state, session: state.sessions.find((x) => x.id === id), onClose: noop, onShowComputer: noop }));
@@ -1049,6 +1104,18 @@ await check("the rest of what Bops says in the owner's voice reads as theirs: an
   const ct = text(chat);
   for (const said of ["Owner: Book the flight", "While their Mac was away, the owner called", "I'm out of AI credit, so I've stopped."]) assert.ok(ct.includes(said), `${said} | ${ct}`);
   assert.ok(!/You: |you called|Upgrade in Settings|couldn't finish Book flight/.test(ct), ct);
+  // A thread or a routine stopped for the owner's credit says whose credit it is, as the chat does, for a Member and an Admin.
+  const credit = "I'm out of Orgo credit, so I've stopped. Add credit in Settings to keep me going.";
+  const c2 = cloudState();
+  c2.state.sessions = [{ ...c2.state.sessions[0], id: "broke", status: "failed", error: credit }];
+  c2.state.routines = [{ ...c2.state.routines[0], last: { at: 1, status: "failed", error: credit } }];
+  for (const role of ["member", "admin"]) {
+    const v = viewState(own(), { ...listed, role, wsId: WS }, c2, {});
+    for (const said of [v.sessions.find((x) => x.id === "broke").error, v.routines[0].last.error]) {
+      assert.match(said, /It's the owner's credit: only they can add more\./, `${role}: ${said}`);
+      assert.doesNotMatch(said, /in Settings/, `${role}: ${said}`);
+    }
+  }
   // The owner's own stop waits on nobody.
   assert.equal(needsYou(state.sessions.find((x) => x.id === "stopped")), false);
   const sheetOf = (id) => renderToStaticMarkup(h(ThreadSheet, { state, session: state.sessions.find((x) => x.id === id), onClose: noop, onShowComputer: noop }));
@@ -1148,12 +1215,12 @@ await check("a New tab carried over, a watch's Edit and its sheet, clicking into
   assert.ok(!/Change what bank\.test is watched for|>Edit<|take over when you need to|group\/screen[^"]*cursor-pointer/.test(computer), text(computer).slice(0, 600));
   // A watch's suggestions read a bot's screen by its id: the user's own bot of that id, so the read never goes.
   assert.equal(callAllowed("GET", "/api/watches?botId=boppy&display=100"), false);
-  // The bot's profile: it never works on the viewer's own Mac; the Memory and Phone tabs say the owner's.
+  // The bot's profile: it never works on the viewer's own Mac; the Skills and Memory tabs say the owner's.
   const panel = (section, state = st) => text(renderToStaticMarkup(h(BotPanel, { state: { ...state, vault: [] }, bot: state.bots[0], section, onSection: noop, onOpenChat: noop, onOpenThread: noop, onOpenVault: noop, onOpenComputer: noop, onOpenKeys: noop, onShowScreen: noop, onOpenAutopilot: noop, onOpenSkills: noop, onAsk: noop, onUpgrade: noop, onClose: noop })));
   assert.doesNotMatch(panel("skills"), /Works on (your|the owner's) Mac/, "runsOn auto, on the viewer's Mac app");
   const onMac = viewState({ ...own(), host: "mac" }, { ...listed, role: "member", wsId: WS }, { ...c, state: { ...c.state, bots: [{ ...c.state.bots[0], runsOn: "mac" }] } }, {});
   assert.match(panel("skills", onMac), /Works on the owner's Mac/);
-  for (const section of ["skills", "memory", "phone"]) assert.deepEqual(yous(renderToStaticMarkup(h(BotPanel, { state: { ...st, vault: [] }, bot: st.bots[0], section, onSection: noop, onOpenChat: noop, onOpenThread: noop, onOpenVault: noop, onOpenComputer: noop, onOpenKeys: noop, onShowScreen: noop, onOpenAutopilot: noop, onOpenSkills: noop, onAsk: noop, onUpgrade: noop, onClose: noop }))), [], section);
+  for (const section of ["skills", "memory"]) assert.deepEqual(yous(renderToStaticMarkup(h(BotPanel, { state: { ...st, vault: [] }, bot: st.bots[0], section, onSection: noop, onOpenChat: noop, onOpenThread: noop, onOpenVault: noop, onOpenComputer: noop, onOpenKeys: noop, onShowScreen: noop, onOpenAutopilot: noop, onOpenSkills: noop, onAsk: noop, onUpgrade: noop, onClose: noop }))), [], section);
   // A helper's task is the bot's own words, as it wrote them; Bops' own lines in a bot's voice are the owner's.
   const c2 = cloudState();
   c2.state.sessions = [{ ...c2.state.sessions[0], title: "Weekly report", steps: [{ at: 1, tool: "helper", detail: "brought in a helper for You are a research helper. Check your calendar access first" }, { at: 2, tool: "find_app_actions", detail: 'looked for "your invoices" in your apps' }] }];
@@ -1318,9 +1385,13 @@ await check("while one is open, every write to the app's server is answered View
   assert.equal(callAllowed("POST", "https://example.com/x"), true, "not the app's server");
   // The user's own vault, account and name are still theirs to change.
   for (const ok of ["/api/vault", "/api/account/checkout", "/api/owner", "/api/owner-email"]) assert.equal(callAllowed("POST", ok), true, ok);
-  assert.equal(callAllowed("POST", "/api/keys"), false, "keys are a workspace's too");
+  // Keys go: since a shared workspace has keys of its own, its keys routes act on those alone while it's open (below).
+  assert.equal(callAllowed("POST", "/api/keys"), true, "a shared workspace's own keys");
+  // Skills go too: while it's open its skills routes act on its skills in Orgo alone, for an Admin (lib/server/shared-skills.ts).
+  assert.equal(callAllowed("POST", "/api/skills"), true, "a shared workspace's own skills");
+  assert.equal(callAllowed("GET", "/api/skills?ws=x"), true, "a shared workspace's own skills");
   // Reads the server answers from the user's own bot or workspace of that id: never the shared one's.
-  for (const no of ["/api/memory?bot=boppy", "/api/memory/categories?ws=x", "/api/orbit/issues?ws=shared_p1", "/api/skills?ws=x", "/api/routines/suggestions?botId=boppy", "/api/vnc?bot=boppy&display=1", "/api/computer?bot=boppy", "/api/reader?bot=boppy", "/api/crm?ws=x", "/api/made-apps/app_x", "/api/hosted-apps?ws=x", "/api/domains?ws=x", "/api/domains/search?ws=x&q=acme", "/api/domains/6a6a6a6a-1111-4222-8333-444455556666?ws=x"])
+  for (const no of ["/api/memory?bot=boppy", "/api/memory/categories?ws=x", "/api/orbit/issues?ws=shared_p1", "/api/routines/suggestions?botId=boppy", "/api/vnc?bot=boppy&display=1", "/api/computer?bot=boppy", "/api/reader?bot=boppy", "/api/crm?ws=x", "/api/made-apps/app_x", "/api/hosted-apps?ws=x", "/api/domains?ws=x", "/api/domains/search?ws=x&q=acme", "/api/domains/6a6a6a6a-1111-4222-8333-444455556666?ws=x"])
     assert.equal(callAllowed("GET", no), false, no);
   assert.equal(callAllowed("GET", "/api/vault"), true);
   wire.length = 0;
@@ -1536,7 +1607,7 @@ await check("a bot's Keys card has one row per key, the workspace's where it has
   assert.deepEqual(botKeyRows([{ name: "A", scope: "all" }, { name: "B", scope: "all" }]).map((k) => k.name), ["A", "B"]);
   // The row's label and tip are the Vault's own ("All workspaces", "This workspace").
   const card = readFileSync(`${rootPath}/components/app/keys.tsx`, "utf8").split("function BotKeysCard")[1].split("/* ---------------- In the chat")[0];
-  assert.match(card, /data-tip=\{scopeLabel\(k\.scope\)\.tip\}[^>]*>\s*\{scopeLabel\(k\.scope\)\.label\}/);
+  assert.match(card, /data-tip=\{state\.shared && k\.owner \? OWNERS_TIP : scopeLabel\(k\.scope\)\.tip\}[^>]*>\s*\{state\.shared && k\.owner \? "The owner's" : scopeLabel\(k\.scope\)\.label\}/);
 });
 
 await check("a thread of the user's own that ended waiting for a sign in on its bot's computer: its card has I signed in, a reply that carries the same run on where it ran, next to Sign in; not while it's still at work; in a workspace shared with them, the same card can't be answered", async () => {
@@ -1739,7 +1810,7 @@ await check("Write: what the viewer did shows as theirs at once, says how it sta
   const mine = shown().messages.find((m) => m.id === "acting_key_chat_0001");
   assert.deepEqual([mine.role, mine.member, mine.memberSend], ["user", { ...sam, ref: "key_chat_0001" }, { state: "waiting", key: "key_chat_0001" }]);
   const html = renderToStaticMarkup(h(ChatView, chatProps(shown(), "bot:boppy")));
-  assert.match(html, /Waiting for the owner&#x27;s Bops to open\./);
+  assert.match(html, /Waiting for the workspace&#x27;s Mac to open\./);
   assert.match(html, /bg-\[color:var\(--hb-0a0a0a\)\] text-\[color:var\(--bops-on-fill\)\][^"]*">Use the second list/, "on the right, as theirs");
   // Waiting too long: it didn't go, with Try again.
   t += 11 * 60_000;
@@ -1763,6 +1834,70 @@ await check("Write: what the viewer did shows as theirs at once, says how it sta
   const v = shown(copy2);
   assert.deepEqual(v.messages.filter((m) => m.text === "Use the second list").map((m) => m.id), ["m9"]);
   assert.deepEqual(v.sessions[0].replies.map((x) => x.id), ["r9"]);
+});
+
+await check("Write, with everything through the cloud: an act Bops Cloud does without the Mac is pending as \"cloud\", never says the Mac, and gives up after CLOUD_ACT_MS in words of its own", async () => {
+  const { CLOUD_ACT_MS, MEMBER_ACT_MS } = await import(`${rootUrl}/cloud/protocol.ts`);
+  const L = await import(`${rootUrl}/lib/shared.ts`);
+  const copy = new SharedCopy(fakeRead({ status: 200, body: writeState() }).read);
+  await copy.open(listed);
+  let t = 1_000_000;
+  copy.now = () => t;
+  const r = await actWith(copy, { act: "chat", chatId: "bot:boppy", text: "Ship the second list" }, "key_cloud_001", sam, async () => ({ status: 202, body: { ok: true, macOn: true, stored: true, cloud: true } }));
+  assert.deepEqual(r, { ok: true, key: "key_cloud_001", macOn: true });
+  const shown = () => viewState(own(), copy.openNow(), copy.data(), {}, copy.acts());
+  const mine = () => shown().messages.find((m) => m.id === "acting_key_cloud_001");
+  assert.deepEqual(mine().memberSend, { state: "cloud", key: "key_cloud_001" });
+  // What's said under their words, and that no line of the Mac's (waiting for it, or it not opening) is anywhere.
+  const under = (html) => text(html).match(/Ship the second list (.*)$/)?.[1] ?? "";
+  const macWords = (html) => [L.REPLY_WAITS_LINE, L.ANSWER_WAITS_LINE, ACT_EXPIRED].filter((w) => text(html).includes(w));
+  const going = renderToStaticMarkup(h(ChatView, chatProps(shown(), "bot:boppy")));
+  assert.ok(under(going).startsWith("Sending… "), under(going).slice(0, 80));
+  assert.deepEqual(macWords(going), [], "never the Mac's words");
+  // Past a Mac act's wait it's still going: Bops Cloud and the computer have longer.
+  t += MEMBER_ACT_MS + 60_000;
+  assert.equal(mine().memberSend.state, "cloud");
+  // Past CLOUD_ACT_MS: it didn't go, in words that never name the Mac, with Try again.
+  t = 1_000_000 + CLOUD_ACT_MS + 1;
+  assert.deepEqual(mine().memberSend, { state: "failed", error: CLOUD_ACT_EXPIRED, key: "key_cloud_001" });
+  const late = renderToStaticMarkup(h(ChatView, chatProps(shown(), "bot:boppy")));
+  assert.ok(under(late).startsWith("That didn't go through in time. Try again. Try again "), under(late).slice(0, 80));
+  assert.deepEqual(macWords(late), []);
+  assert.equal(CLOUD_ACT_EXPIRED, "That didn't go through in time. Try again.");
+  assert.equal(CLOUD_ACT_MS, 35 * 60_000);
+  // The Mac's own expiry stays as it was for the rest.
+  assert.equal(ACT_EXPIRED, "The workspace's Mac didn't open in time, so this didn't go.");
+  // An answer Bops Cloud takes: its ask is pending as "cloud", and both its cards, in the chat and under its bot in the
+  // sidebar, say it's on its way, never the Mac's line.
+  const answering = new SharedCopy(fakeRead({ status: 200, body: writeState() }).read);
+  await answering.open(listed);
+  await actWith(answering, { act: "answer", askId: "apr-boppy", reply: "once" }, "key_cloud_002", sam, async () => ({ status: 202, body: { ok: true, macOn: true, stored: true, cloud: true } }));
+  const asked = viewState(own(), answering.openNow(), answering.data(), {}, answering.acts());
+  assert.deepEqual(asked.appApprovals.find((a) => a.id === "apr-boppy").memberSend, { state: "cloud", key: "key_cloud_002" });
+  const answerCard = renderToStaticMarkup(h(ChatView, chatProps(asked, "bot:boppy")));
+  assert.match(text(answerCard), /Sending…/);
+  assert.deepEqual(macWords(answerCard), [], "the chat's card: never the Mac's words");
+  const was = globalThis.localStorage.getItem;
+  globalThis.localStorage.getItem = (k) => (/^bops\.threads\.open\..*\.boppy$/.test(k) ? "1" : null);
+  try {
+    const props = { chatId: null, onOpenChat: noop, onOpenThread: noop, onCompose: noop, onSettings: noop, onAccount: noop, onSetup: noop, onVault: noop, onTeam: noop, onOpenWatch: noop, onOpenMemory: noop, onOpenAutopilot: noop, menuActions: {} };
+    const bar = renderToStaticMarkup(h(Sidebar, { ...props, state: asked }));
+    const at = bar.indexOf('data-need="ask:apr-boppy"');
+    assert.ok(at > 0, "its card under Boppy in the sidebar");
+    const card = bar.slice(at, bar.indexOf("data-need=", at + 1) > 0 ? bar.indexOf("data-need=", at + 1) : undefined);
+    assert.match(text(card), /Sending…/);
+    assert.deepEqual(macWords(bar), [], "the sidebar's card: never the Mac's words");
+  } finally {
+    globalThis.localStorage.getItem = was;
+  }
+  // Every pending line in the window has a plain one for "cloud" (Your Apps' and the sidebar's too), never the Mac's.
+  const apps = readFileSync(`${rootPath}/components/app/shared-apps.tsx`, "utf8");
+  assert.match(apps, /going\.state === "cloud" \? W\.sendingComputer/);
+  assert.match(apps, /sendingComputer: "Sending to its computer…"/);
+  const chat = readFileSync(`${rootPath}/components/app/chat-view.tsx`, "utf8");
+  assert.equal((chat.match(/state === "sending" \|\| [a-z?.]*state === "cloud" \? "Sending…"/g) ?? []).length, 4, "a message's, a reply's and both answers'");
+  const side = readFileSync(`${rootPath}/components/app/sidebar-sections.tsx`, "utf8");
+  assert.equal((side.match(/state === "sending" \|\| [a-z?.]*state === "cloud" \? "Sending…"/g) ?? []).length, 1, "the sidebar's ask card");
 });
 
 await check("Write: an answer keeps its card saying it's on its way, a stop says Stopping, and the owner taking Write away marks what's waiting as not gone, with why", async () => {
@@ -1930,6 +2065,94 @@ await check("Your Apps in a shared workspace: shown with the apps the owner gave
   assert.equal(gone.status, 404);
 });
 
+await check("GitHub in Your Apps: the window has it (SharedOpen.appGithub) only at Write; a Link sent lands once Bops Cloud keeps it on the app as going, by its key; a GitHub act is refused from the copy at Read", async () => {
+  const shop = { name: "shop", github: { repo: "example-org/web", branch: "main", path: "formula" }, sites: [], commits: [], deploys: [] };
+  const withApps = (level, flag, acts) => ({ ...cloudState(), hash: `h-gh-${level}-${flag}-${acts?.length ?? 0}`, state: { ...cloudState().state, ...(flag ? { appGithub: true } : {}), apps: { level, at: 10, list: [{ ...shop, ...(acts ? { acts } : {}) }] } } });
+  let answer = { status: 200, body: withApps("write", true) };
+  const copy = new SharedCopy(async () => answer);
+  await copy.open({ ...listed, owner: "dana@orgo.ai" });
+  const team = () => ({ ...own(), account: { user: { id: "u-sam", name: "Sam", email: "sam@orgo.ai" } } });
+  assert.equal(viewState(team(), copy.openNow(), copy.data(), {}, copy.acts()).shared.appGithub, true);
+  const sent = [];
+  await actWith(copy, { act: "githubLink", app: "shop" }, "key_ghlink_01", sam, async (body) => (sent.push(JSON.parse(body)), { status: 202, body: { ok: true, macOn: true, stored: true, computer: true, turn: "turn_x" } }));
+  assert.deepEqual(sent, [{ key: "key_ghlink_01", act: { act: "githubLink", app: "shop" } }]);
+  assert.deepEqual(viewState(team(), copy.openNow(), copy.data(), {}, copy.acts()).shared.appActs.map((a) => [a.key, a.state]), [["key_ghlink_01", "sending"]]);
+  answer = { status: 200, body: withApps("write", true, [{ key: "key_ghlink_01", userId: "u-sam", name: "Sam", act: "githubLink", ok: true, going: true, at: 11 }]) };
+  await copy.refresh();
+  assert.equal(viewState(team(), copy.openNow(), copy.data(), {}, copy.acts()).shared.appActs, undefined, "landed: its computer's going row shows now");
+  // Without the flag (no power, or the owner's Bops older): none in the window. At Read: none, and the copy refuses one.
+  answer = { status: 200, body: withApps("write", false) };
+  await copy.refresh();
+  assert.equal(viewState(team(), copy.openNow(), copy.data(), {}, copy.acts()).shared.appGithub, undefined);
+  answer = { status: 200, body: withApps("read", true) };
+  await copy.refresh();
+  assert.equal(viewState(team(), copy.openNow(), copy.data(), {}, copy.acts()).shared.appGithub, undefined, "never at Read");
+  const no = await actWith(copy, { act: "githubPull", app: "shop" }, "key_ghpull_02", sam, async () => assert.fail("not sent"));
+  assert.deepEqual([no.status, no.code], [403, "member_apps_read_only"]);
+});
+
+await check("Remove in Your Apps (everything through the cloud): the window has appJobs and appRemove only at Write; a remove sent lands once Bops Cloud keeps its removal by its key (the app gone); Delete its code is an Admin's, for an app removed with its code left, and done as Bops Cloud answers", async () => {
+  const shop = { name: "shop", siteNames: ["admin"], leftOver: [{ name: "shop-old", port: 4000 }], sites: [], commits: [], deploys: [] };
+  const slice = (level, o = {}) => ({
+    ...cloudState(),
+    hash: `h-rm-${level}-${o.gone ? 1 : 0}-${o.code ?? "x"}-${o.flags === false ? 0 : 1}`,
+    state: {
+      ...cloudState().state,
+      ...(o.flags === false ? {} : { appJobs: ["deploy", "remove", "removeSite", "removeLeftOver"], appRemove: true }),
+      apps: { level, at: 10, list: o.gone ? [] : [shop], ...(o.removed ? { removed: o.removed } : {}) },
+    },
+  });
+  let answer = { status: 200, body: slice("write") };
+  const copy = new SharedCopy(async () => answer);
+  await copy.open({ ...listed, owner: "dana@orgo.ai" });
+  const team = () => ({ ...own(), account: { user: { id: "u-sam", name: "Sam", email: "sam@orgo.ai" } } });
+  const shared = () => viewState(team(), copy.openNow(), copy.data(), {}, copy.acts()).shared;
+  assert.deepEqual([shared().appJobs, shared().appRemove], [["deploy", "remove", "removeSite", "removeLeftOver"], true]);
+  // A remove: pending as "cloud" (Bops Cloud sends it to the app's computer), until its removal is kept by its key.
+  const sent = [];
+  await actWith(copy, { act: "remove", app: "shop" }, "key_remove_01", sam, async (body) => (sent.push(JSON.parse(body)), { status: 202, body: { ok: true, macOn: true, stored: true, cloud: true } }));
+  assert.deepEqual(sent, [{ key: "key_remove_01", act: { act: "remove", app: "shop" } }]);
+  assert.deepEqual(shared().appActs.map((a) => [a.key, a.state]), [["key_remove_01", "cloud"]]);
+  const row = { key: "key_remove_01", userId: "u-sam", name: "Sam", app: "shop", ok: true, at: 20 };
+  answer = { status: 200, body: slice("write", { gone: true, removed: [row] }) };
+  await copy.refresh();
+  assert.equal(shared().appActs, undefined, "landed: kept on the workspace's removals, the app gone");
+  assert.deepEqual(shared().apps.removed, [row]);
+  // Delete its code: an Admin's, for an app removed with its code left; refused from the copy otherwise, nothing sent.
+  const memberNo = await actWith(copy, { act: "deleteCode", app: "shop" }, "key_code_0001", sam, async () => assert.fail("not sent"));
+  assert.equal(memberNo.status, 404, "no code left: no such app");
+  answer = { status: 200, body: slice("write", { gone: true, removed: [{ ...row, codeLeft: true }], code: "left" }) };
+  await copy.refresh();
+  const member = await actWith(copy, { act: "deleteCode", app: "shop" }, "key_code_0002", sam, async () => assert.fail("not sent"));
+  assert.deepEqual([member.status, member.code], [403, "admin_only"], "a Member's: an Admin's alone");
+  const admin = new SharedCopy(async () => answer);
+  await admin.open({ ...listed, owner: "dana@orgo.ai" });
+  admin["copy"].open.role = "admin";
+  const asked = [];
+  const r = await actWith(admin, { act: "deleteCode", app: "shop" }, "key_code_0003", sam, async (body) => (asked.push(JSON.parse(body)), { status: 202, body: { ok: true, macOn: true, stored: true } }));
+  assert.equal(r.ok, true);
+  assert.deepEqual(asked, [{ key: "key_code_0003", act: { act: "deleteCode", app: "shop" } }]);
+  assert.equal(admin.acts().length, 0, "done as Bops Cloud answered: nothing pending");
+  // Ingot not answering: Bops Cloud's own words (502 INGOT_DOWN), never "Can't reach Orgo to check your access" (a 503's).
+  await settle();
+  admin["copy"].open.role = "admin";
+  const down = await actWith(admin, { act: "deleteCode", app: "shop" }, "key_code_0004", sam, async () => ({ status: 502, body: { error: "Ingot isn't answering. Try again.", code: "ingot_down" } }));
+  assert.deepEqual([down.ok, down.status, down.error, down.code], [false, 502, "Ingot isn't answering. Try again.", "ingot_down"]);
+  // Removed over a day ago: Bops Cloud's plain words for it.
+  await settle();
+  admin["copy"].open.role = "admin";
+  const late = await actWith(admin, { act: "deleteCode", app: "shop" }, "key_code_0005", sam, async () => ({ status: 409, body: { error: "It was removed more than a day ago, so its code can't be deleted from here.", code: "not_waiting" } }));
+  assert.equal(late.error, "It was removed more than a day ago, so its code can't be deleted from here.");
+  // At Read, or without the flags: none in the window.
+  answer = { status: 200, body: slice("read", { removed: [row] }) };
+  await copy.refresh();
+  assert.deepEqual([shared().appJobs, shared().appRemove], [undefined, undefined], "never at Read");
+  assert.deepEqual(shared().apps.removed, [row], "removals are shown at Read too");
+  answer = { status: 200, body: slice("write", { flags: false }) };
+  await copy.refresh();
+  assert.deepEqual([shared().appJobs, shared().appRemove], [undefined, undefined]);
+});
+
 await check("the bot's browser in a shared workspace: a Member with Write and Use its computer has it in place of the computer, an Admin beside it, anyone else one line saying why; its route goes out", async () => {
   const { browserBeside, browsesHere } = await import(`${rootUrl}/components/app/panel-tabs.tsx`);
   const at = (levels, computer, role = "member", screens) => ({ shared: { projectId: "p1", name: "Acme", owner: "o@example.com", role, wsId: "shared_p1", levels, computer, ...(screens ? { screens } : {}) } });
@@ -1959,6 +2182,44 @@ await check("the bot's browser in a shared workspace: a Member with Write and Us
   assert.equal(callAllowed("POST", "/api/browser"), true);
   assert.equal(callAllowed("POST", "/api/browsers"), false);
   assert.equal(callAllowed("POST", "/api/takeover"), false, "the owner's own takeover never goes from a shared workspace");
+});
+
+await check("a shared workspace's side panel: closed when it would show nothing of the owner's (a Member with no bot's browser), and the owner's work doesn't open it; an Admin's and a browsing Member's open as always", () => {
+  const at = (levels, computer, role = "member", screens) => ({ shared: { projectId: "p1", name: "Acme", owner: "o@example.com", role, wsId: "shared_p1", levels, computer, ...(screens ? { screens } : {}) } });
+  const max = { id: "max", name: "Max" };
+  const mia = { id: "mia", name: "Mia", runsOn: "mac" };
+  assert.equal(panelEmpty(at({ max: "read" }, true), [max]), true, "Read on it: no browser, only a line");
+  assert.equal(panelEmpty(at({ max: "write" }, false), [max]), true, "no Use its computer");
+  assert.equal(panelEmpty(at({ mia: "write" }, true), [mia]), true, "a bot on the owner's Mac has no browser");
+  assert.equal(panelEmpty(at({ max: "write" }, true), [mia, max]), false, "a Member with a bot's browser: it's in place of the computer");
+  assert.equal(panelEmpty(at({}, false, "admin", ["max"]), [max]), false, "an Admin: the computer's live view, the browser beside it");
+  assert.equal(panelEmpty(at({}, false, "admin"), [max]), false, "an Admin keeps the panel, as the owner does");
+  assert.equal(panelEmpty({}, [max]), false, "the user's own workspace");
+  // Across switches (panelAfterSwitch): into such a workspace it closes, and leaving puts it back as it was; any other
+  // switch leaves it as it is (an Admin's, the user's own), as does anything that changes inside a workspace.
+  const ws = (st, wsId) => ({ shared: { ...st.shared, wsId }, bots: [max] });
+  const nothing = { ...at({ max: "read" }, true), bots: [max] };
+  const browsing = { ...at({ max: "write" }, true), bots: [max] };
+  const own = { bots: [max] };
+  const into = panelAfterSwitch({ ws: null, was: null }, nothing, false);
+  assert.deepEqual(into, { held: { ws: "shared_p1", was: false }, open: false }, "into it, closed before: closed, and that's kept");
+  assert.equal(panelAfterSwitch(into.held, nothing, true), null, "opened by hand there: it stays open");
+  assert.equal(panelAfterSwitch(into.held, browsing, true), null, "then the owner turns on Use its computer, same workspace: it stays open");
+  assert.equal(panelAfterSwitch(into.held, browsing, false), null, "or closed, if they'd closed it");
+  assert.deepEqual(panelAfterSwitch(into.held, own, true), { held: { ws: null, was: null }, open: false }, "back to the user's own: as it was before (closed)");
+  const fromOpen = panelAfterSwitch({ ws: null, was: null }, nothing, true);
+  assert.deepEqual(fromOpen, { held: { ws: "shared_p1", was: true }, open: false });
+  assert.deepEqual(panelAfterSwitch(fromOpen.held, own, false), { held: { ws: null, was: null }, open: true }, "open before: open again");
+  assert.deepEqual(panelAfterSwitch(fromOpen.held, ws(nothing, "shared_p2"), false), { held: { ws: "shared_p2", was: true }, open: false }, "one such workspace to another: as it was before the first");
+  const admin = { shared: { ...at({}, false, "admin", ["max"]).shared, wsId: "shared_p3" }, bots: [max] };
+  assert.deepEqual(panelAfterSwitch({ ws: null, was: null }, admin, false), { held: { ws: "shared_p3", was: null }, open: false }, "closed by hand, then an Admin's workspace: it stays closed");
+  assert.deepEqual(panelAfterSwitch({ ws: "shared_p3", was: null }, own, false), { held: { ws: null, was: null }, open: false }, "and back to the user's own: still closed");
+  assert.deepEqual(panelAfterSwitch({ ws: null, was: null }, browsing, true), { held: { ws: "shared_p1", was: null }, open: true }, "a Member with a browser: open, as it was");
+  assert.equal(panelAfterSwitch(null, own, true), null, "the first state, in the user's own: as it is");
+  // The window takes it from that on every render, and the follow-the-work line skips such a workspace.
+  const app = readFileSync(`${rootPath}/components/app/bops-app.tsx`, "utf8");
+  assert.match(app, /const panelSwitch = state \? panelAfterSwitch\(panelHeld, state, panelOpen\) : null;\n *if \(panelSwitch\) \{\n *setPanelHeld\(panelSwitch\.held\);\n *setPanelOpen\(panelSwitch\.open\);/);
+  assert.match(app, /if \(lead && !browsing && !focus\) \{\n(?: *\/\/[^\n]*\n)* *if \(!panelEmpty\(state, state\.bots\)\) setPanelOpen\(true\);/);
 });
 
 await check("an Admin sees a bot's computer live, with Take control and orgo.ai; a Member with Use its computer is pointed at orgo.ai; anyone else reads where its work shows; the role is said under the name", async () => {
@@ -2096,7 +2357,8 @@ await check("every card kind, for every role: live buttons for whoever may answe
     elsewhere: { owner: "you", memberRead: 3, memberWrite: 3, memberAdminsAct: 3, memberNoComputer: 3, admin: 3, adminOld: 3, adminOldCloud: 3 },
     sign_in: { owner: "you", memberRead: 7, memberWrite: 0, memberAdminsAct: 1, memberNoComputer: 0, admin: "you", adminOld: "you", adminOldCloud: "you" },
     payment: { owner: "you", memberRead: 4, memberWrite: 4, memberAdminsAct: 4, memberNoComputer: 4, admin: 4, adminOld: 4, adminOldCloud: 4 },
-    mac: { owner: "you", memberRead: 7, memberWrite: 5, memberAdminsAct: 5, memberNoComputer: 5, admin: 5, adminOld: 5, adminOldCloud: 5 },
+    // A thread on the owner's Mac: an Admin's too, once the owner's Bops takes their acts (member-access.ts ADMIN_POWERS.macThread).
+    mac: { owner: "you", memberRead: 7, memberWrite: 5, memberAdminsAct: 5, memberNoComputer: 5, admin: "you", adminOld: 5, adminOldCloud: 5 },
   };
   const card = (html) => {
     // The card's fill is the look palette's token (app/look-palette.css --hb-fbffe0); it must be there to slice from.
@@ -2210,6 +2472,85 @@ await check("where a thread runs: an Admin picks the bot's computer (never the o
   assert.equal(a.copy.acts().length, 0, "landed");
 });
 
+await check("a bot's How I work: an Admin sees the owner's words and Save sends them (refused here first for a Member or past 1500), and it lands once the owner's Bops kept them", async () => {
+  const { HowIWork } = await import(`${rootUrl}/components/app/bot-panel.tsx`);
+  const copyOf = async (role, persona) => {
+    const c = cloudState();
+    c.role = role;
+    c.state = { ...c.state, levels: { boppy: "write" }, computer: "use", bots: c.state.bots.map((b) => (b.id === "boppy" ? { ...b, persona } : b)) };
+    const copy = new SharedCopy(fakeRead({ status: 200, body: c }).read);
+    await copy.open({ ...listed, role });
+    return { copy, c };
+  };
+  const a = await copyOf("admin", "Keep replies short.");
+  // The window's bot carries the owner's words (the slice gives them to an Admin), and the box shows them.
+  const v = viewState(own(), a.copy.openNow(), a.copy.data(), {}, a.copy.acts());
+  const boppy = v.bots.find((b) => b.id === "boppy");
+  assert.equal(boppy.persona, "Keep replies short.");
+  assert.match(renderToStaticMarkup(h(HowIWork, { bot: boppy, className: "", shared: v.shared })), /<textarea[^>]*>Keep replies short\.<\/textarea>/);
+  assert.equal(a.copy.refusal({ act: "persona", botId: "boppy", text: "Be brief.", was: "" }), null);
+  assert.equal(a.copy.refusal({ act: "persona", botId: "boppy", text: "x".repeat(1501), was: "" }).error, ACT_TOO_LONG);
+  assert.equal(a.copy.refusal({ act: "persona", botId: "nobody", text: "Be brief.", was: "" }).status, 404);
+  assert.equal((await copyOf("member", undefined)).copy.refusal({ act: "persona", botId: "boppy", text: "Be brief.", was: "" }).code, "admin_only", "a Member with Write: still the owner's or an Admin's");
+  const sent = [];
+  const r = await actWith(a.copy, { act: "persona", botId: "boppy", text: "Be brief.", was: "Keep replies short." }, "key_persona_01", sam, async (b) => (sent.push(JSON.parse(b)), { status: 202, body: { ok: true, macOn: true } }));
+  assert.equal(r.ok, true);
+  assert.deepEqual(sent[0].act, { act: "persona", botId: "boppy", text: "Be brief.", was: "Keep replies short." });
+  assert.equal(a.copy.acts().length, 1);
+  a.copy["read"] = fakeRead({ status: 200, body: { ...a.c, hash: "h-kept", state: { ...a.c.state, bots: a.c.state.bots.map((b) => (b.id === "boppy" ? { ...b, persona: "Be brief." } : b)) } } }).read;
+  await a.copy.refresh();
+  assert.equal(a.copy.acts().length, 0, "landed");
+  // The owner's Bops too old for it: Bops Cloud says so, and the window shows its words.
+  const old = await actWith(a.copy, { act: "persona", botId: "boppy", text: "Again", was: "Be brief." }, "key_persona_02", sam, async () => ({ status: 409, body: { error: "The owner's Bops needs an update first.", code: "owner_bops_old" } }));
+  assert.deepEqual([old.ok, old.code, old.error], [false, "owner_bops_old", "The owner's Bops needs an update first."]);
+});
+
+await check("a bot's How I work, as the window sees an Admin's change: waiting, then gone once kept; changed by someone else meanwhile, said so; a Member has no box", async () => {
+  const { BotPanel } = await import(`${rootUrl}/components/app/bot-panel.tsx`);
+  const c = cloudState();
+  c.role = "admin";
+  c.state = { ...c.state, levels: { boppy: "write" }, computer: "use", bots: c.state.bots.map((b) => (b.id === "boppy" ? { ...b, persona: "Old" } : b)) };
+  const copy = new SharedCopy(fakeRead({ status: 200, body: c }).read);
+  await copy.open({ ...listed, role: "admin" });
+  const acts = () => viewState(own(), copy.openNow(), copy.data(), {}, copy.acts()).shared.personaActs;
+  await actWith(copy, { act: "persona", botId: "boppy", text: "Mine", was: "Old" }, "k_persona_w1", sam, async () => ({ status: 202, body: { ok: true, macOn: false } }));
+  assert.deepEqual(acts(), [{ key: "k_persona_w1", botId: "boppy", state: "waiting" }], "the box can say it waits");
+  // Meanwhile the owner wrote other words: it won't go, and says why.
+  copy["read"] = fakeRead({ status: 200, body: { ...c, hash: "h-other", state: { ...c.state, bots: c.state.bots.map((b) => (b.id === "boppy" ? { ...b, persona: "The owner's new" } : b)) } } }).read;
+  await copy.refresh();
+  assert.deepEqual(acts(), [{ key: "k_persona_w1", botId: "boppy", state: "failed", error: "Changed by someone else. Here's the latest." }]);
+  // One that lands: gone (the box says Saved once the copy has its words).
+  await actWith(copy, { act: "persona", botId: "boppy", text: "Mine", was: "The owner's new" }, "k_persona_w2", sam, async () => ({ status: 202, body: { ok: true, macOn: true } }));
+  copy["read"] = fakeRead({ status: 200, body: { ...c, hash: "h-kept", state: { ...c.state, bots: c.state.bots.map((b) => (b.id === "boppy" ? { ...b, persona: "Mine" } : b)) } } }).read;
+  await copy.refresh();
+  assert.ok(!acts()?.some((p) => p.key === "k_persona_w2"), "landed");
+  // On its way with the owner's Mac on, and never kept: the window hears when it's too late, as for one waiting.
+  let heard = 0;
+  const timers = [];
+  const late = new SharedCopy(fakeRead({ status: 200, body: c }).read, { onChange: () => heard++ });
+  await late.open({ ...listed, role: "admin" });
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms) => (timers.push({ fn, ms }), { unref() {} });
+  try {
+    await actWith(late, { act: "persona", botId: "boppy", text: "Mine", was: "Old" }, "k_persona_w3", sam, async () => ({ status: 202, body: { ok: true, macOn: true } }));
+  } finally {
+    globalThis.setTimeout = realTimeout;
+  }
+  const before = heard;
+  for (const t of timers.filter((x) => x.ms > 9 * 60_000)) t.fn();
+  assert.ok(heard > before, "told when it's too late, so the box stops saying Saving…");
+  // A Member never gets the words, so no box at all; an Admin has it.
+  const details = (role) => {
+    const d = cloudState();
+    d.role = role;
+    d.state = { ...d.state, levels: { boppy: "write" } };
+    const v = viewState(own(), { ...listed, role, wsId: WS }, d, {});
+    return text(renderToStaticMarkup(h(BotPanel, { state: { ...v, vault: [] }, bot: v.bots[0], section: "details", onSection: noop, onOpenChat: noop, onOpenThread: noop, onOpenVault: noop, onOpenComputer: noop, onOpenKeys: noop, onShowScreen: noop, onOpenAutopilot: noop, onOpenSkills: noop, onAsk: noop, onUpgrade: noop, onClose: noop })));
+  };
+  assert.ok(!/How I work/.test(details("member")), "no How I work for a Member");
+  assert.match(details("admin"), /How I work/);
+});
+
 await check("an answer waits as long as its ask: a Member's or an Admin's is still on its way after ten minutes, and says the owner's Bops is closed", async () => {
   const c = cloudState("running");
   c.state = { ...c.state, levels: { boppy: "write" }, computer: "use", approvals: [{ id: "apr-x", botId: "boppy", chatId: "bot:boppy", threadId: "s1", kind: "email", action: "Send an email", resources: [], at: 4 }] };
@@ -2227,7 +2568,7 @@ await check("an answer waits as long as its ask: a Member's or an Admin's is sti
   assert.equal(copy.acts().find((p) => p.act.act === "answer").state, "failed", "not past a day");
   const v = viewState(own(), copy.openNow(), copy.data(), {}, copy.acts().map((p) => ({ ...p, state: "waiting" })));
   const html = text(renderToStaticMarkup(h(ThreadSheet, { state: v, session: v.sessions[0], onClose: noop, onShowComputer: noop })));
-  assert.match(html, /The owner's Bops is closed\. Your answer goes when it opens\./);
+  assert.match(html, /The workspace's Mac is closed\. Your answer goes when it opens\./);
 });
 
 await check("the owner's app work: an app thread's ask or question is answered only with Your Apps at Write (an Admin has it), else one line; refused here first; a reply waiting says only that it waits", async () => {
@@ -2254,7 +2595,131 @@ await check("the owner's app work: an app thread's ask or question is answered o
   const from = src.indexOf("function NeedsYouCard(");
   const card = src.slice(from, src.indexOf("\nfunction ", from + 1));
   assert.ok(card.includes("REPLY_WAITS_LINE") && !card.includes("ANSWER_WAITS_LINE"));
-  assert.equal(L.REPLY_WAITS_LINE, "Waiting for the owner's Bops to open.");
+  // What waits for a Mac someone else opens says so plainly, never "the owner" they can't act on: one line each, kept in
+  // lib/shared.ts and lib/server/shared-core.ts, and no copy of a waiting line in the window says "owner".
+  assert.equal(L.REPLY_WAITS_LINE, "Waiting for the workspace's Mac to open.");
+  assert.equal(L.ANSWER_WAITS_LINE, "The workspace's Mac is closed. Your answer goes when it opens.");
+  assert.equal(ACT_EXPIRED, "The workspace's Mac didn't open in time, so this didn't go.");
+  for (const f of ["chat-view.tsx", "shared-apps.tsx", "sidebar-sections.tsx", "keys.tsx", "bot-panel.tsx"])
+    assert.ok(!/owner[^"`\n]*(Bops|Mac) (to open|didn't open in time|is closed)/.test(readFileSync(`${rootPath}/components/app/${f}`, "utf8")), `${f}: a line waiting for a Mac says "owner"`);
+});
+
+/* ---------------- A co-owner: an Admin the owner made the same as themself here ---------------- */
+
+await check("a co-owner's window: said plainly, a payment theirs to answer, and what stays the owner's own still refused; a plain Admin's and one waiting for the owner's Bops as before", async () => {
+  const L = await import(`${rootUrl}/lib/shared.ts`);
+  const t = { id: "t-pay", botId: "boppy", waitingOnYou: true, blocker: "payment" };
+  const st = (shared) => ({ shared: { projectId: "p", name: "W", owner: "", wsId: WS, levels: { boppy: "write" }, computer: true, screens: ["boppy"], adminActs: true, ...shared }, sessions: [t], bots: [{ id: "boppy" }] });
+  const co = st({ role: "admin", coOwner: true });
+  const admin = st({ role: "admin" });
+  assert.deepEqual([L.coOwnerHere(co), L.coOwnerHere(admin), L.coOwnerHere(st({ role: "member", coOwner: true })), L.coOwnerHere({ bots: [], sessions: [] })], [true, false, false, false]);
+  assert.equal(L.roleHere("admin"), "You're an Admin here");
+  assert.deepEqual([L.threadAnswerer(co, t, "question"), L.threadAnswerer(admin, t, "question")], ["you", L.OWNER_PAY_LINE]);
+  assert.deepEqual([L.screenAskMine(co, "boppy", "payment"), L.screenAskMine(admin, "boppy", "payment")], [true, false]);
+  // The owner's phone and a bot's AI sign in stay theirs.
+  const other = { ...t, blocker: undefined };
+  assert.equal(L.threadAnswerer(co, other, "elsewhere"), L.OWNER_PHONE_LINE);
+  assert.equal(L.threadAnswerer(co, other, "brain"), L.OWNER_ONLY_LINE);
+  // What Bops Cloud said reaches the window only as it says it, and only for an Admin.
+  const c = cloudState("running");
+  const view = (role, coOwner) => viewState(own(), { ...listed, role, wsId: WS }, { ...c, state: { ...c.state, adminActs: true, ...(coOwner ? { coOwner: true } : {}) } }, {});
+  assert.deepEqual([view("admin", true).shared.coOwner, view("admin", false).shared.coOwner], [true, undefined]);
+  assert.equal(L.coOwnerHere(view("member", true)), false);
+});
+
+await check("a co-owner's act on an app is refused here first for anyone else, as Bops Cloud refuses it", async () => {
+  const { OWNER_HERE_LINE } = await import(`${rootUrl}/lib/member-access.ts`);
+  const c = cloudState("running");
+  const open = async (role, state) => {
+    const copy = new SharedCopy(fakeRead({ status: 200, body: { ...c, role, state: { ...c.state, apps: { level: "write", at: 1, list: [{ name: "site" }] }, ...state } } }).read);
+    await copy.open({ ...listed, role });
+    return copy;
+  };
+  const acts = [{ act: "password", app: "site", to: "new" }, { act: "restore", app: "site", to: "abc123" }, { act: "reapply", app: "site" }];
+  for (const [role, state] of [["admin", { adminActs: true }], ["member", { coOwner: true }]]) {
+    const copy = await open(role, state);
+    for (const a of acts) assert.deepEqual(copy.refusal(a), { status: 403, error: OWNER_HERE_LINE, code: "member_owner_only" }, `${role} ${a.act}`);
+    assert.equal(copy.refusal({ act: "deploy", app: "site" }), null, "a deploy as before");
+  }
+  const co = await open("admin", { adminActs: true, coOwner: true });
+  for (const a of acts) assert.equal(co.refusal(a), null, a.act);
+  assert.equal(co.refusal({ ...acts[0], app: "other" }).status, 404);
+});
+
+/* ---------------- Keys: a shared workspace's keys, for someone with Keys there ---------------- */
+
+/** A copy of the owner's workspace as Bops Cloud shows it to `role`, with (`keys`) or without Keys there. */
+const keysCopy = async ({ role = "member", keys = true, keyActs = true, botKeys = ["STRIPE_SECRET_KEY"] } = {}) => {
+  const c = cloudState();
+  c.role = role;
+  c.state = {
+    ...c.state,
+    levels: { boppy: "read" },
+    bots: c.state.bots.map((b) => ({ ...b, keys: botKeys })),
+    ...(keys ? { keys: true, keyNames: [{ name: "STRIPE_SECRET_KEY", scope: "all" }, { name: "GITHUB_TOKEN", scope: "workspace" }], ...(keyActs ? { keyActs: true } : {}) } : {}),
+  };
+  const copy = new SharedCopy(fakeRead({ status: 200, body: c }).read);
+  await copy.open({ ...listed, role });
+  return { copy, c };
+};
+
+await check("Keys in the window: a viewer with Keys has each bot's keys and their switches on their way shown as switched; without Keys, no bot carries any", async () => {
+  const { copy } = await keysCopy();
+  let v = viewState(own(), copy.openNow(), copy.data(), {}, copy.acts());
+  assert.deepEqual([v.shared.keys, v.shared.keyActs], [true, true]);
+  assert.deepEqual(v.bots[0].keys, ["STRIPE_SECRET_KEY"]);
+  const sent = [];
+  const r = await actWith(copy, { act: "key", botId: "boppy", name: "GITHUB_TOKEN", on: true }, "key_switch_01", sam, async (b) => (sent.push(JSON.parse(b)), { status: 202, body: { ok: true, macOn: false } }));
+  assert.equal(r.ok, true);
+  assert.deepEqual(sent[0].act, { act: "key", botId: "boppy", name: "GITHUB_TOKEN", on: true });
+  v = viewState(own(), copy.openNow(), copy.data(), {}, copy.acts());
+  assert.deepEqual(v.bots[0].keys, ["STRIPE_SECRET_KEY", "GITHUB_TOKEN"], "shown on while it waits for the owner's Bops");
+  assert.deepEqual(v.shared.keySends, [{ key: "key_switch_01", botId: "boppy", name: "GITHUB_TOKEN", on: true, state: "waiting" }]);
+  // Turned down: shown as it was, and why.
+  await actWith(copy, { act: "key", botId: "boppy", name: "STRIPE_SECRET_KEY", on: false }, "key_switch_02", sam, async () => ({ status: 409, body: { error: "The owner's Bops needs an update first.", code: "owner_bops_old" } }));
+  v = viewState(own(), copy.openNow(), copy.data(), {}, copy.acts());
+  assert.deepEqual(v.bots[0].keys, ["STRIPE_SECRET_KEY", "GITHUB_TOKEN"]);
+  assert.equal(v.shared.keySends.find((x) => x.key === "key_switch_02").state, "failed");
+  // Without Keys: nothing of them, even a key list some copy carried.
+  const none = await keysCopy({ keys: false });
+  const w = viewState(own(), none.copy.openNow(), none.copy.data(), {}, []);
+  assert.equal(w.bots[0].keys, undefined);
+  assert.equal(w.shared.keys, undefined);
+  assert.equal(w.shared.keySends, undefined);
+});
+
+await check("Keys acts, checked from the copy: Keys first, a bot they see (Read is enough), the owner's Bops new enough; one lands once the copy has it, and goes when Keys is taken away", async () => {
+  const L = await import(`${rootUrl}/lib/shared.ts`);
+  const no = await keysCopy({ keys: false });
+  assert.deepEqual(no.copy.refusal({ act: "key", botId: "boppy", name: "GITHUB_TOKEN", on: true }), { status: 403, error: L.KEYS_GIVEN_LINE, code: "member_no_keys" });
+  const old = await keysCopy({ keyActs: false });
+  assert.deepEqual(old.copy.refusal({ act: "key", botId: "boppy", name: "GITHUB_TOKEN", on: true }), { status: 409, error: L.OWNER_UPDATE_LINE, code: "owner_bops_old" });
+  const a = await keysCopy();
+  assert.equal(a.copy.refusal({ act: "key", botId: "boppy", name: "GITHUB_TOKEN", on: true }), null, "Read on the bot is enough: Keys is its own scope");
+  assert.equal(a.copy.refusal({ act: "key", botId: "nobody", name: "GITHUB_TOKEN", on: true }).status, 404);
+  await actWith(a.copy, { act: "key", botId: "boppy", name: "GITHUB_TOKEN", on: true }, "key_switch_03", sam, async () => ({ status: 202, body: { ok: true, macOn: true } }));
+  assert.equal(a.copy.acts().length, 1);
+  a.copy["read"] = fakeRead({ status: 200, body: { ...a.c, hash: "h-keyed", state: { ...a.c.state, bots: a.c.state.bots.map((b) => ({ ...b, keys: ["STRIPE_SECRET_KEY", "GITHUB_TOKEN"] })) } } }).read;
+  await a.copy.refresh();
+  assert.equal(a.copy.acts().length, 0, "landed");
+  // Keys taken away while one waits: it didn't go, and says so.
+  const b = await keysCopy();
+  await actWith(b.copy, { act: "key", botId: "boppy", name: "GITHUB_TOKEN", on: true }, "key_switch_04", sam, async () => ({ status: 202, body: { ok: true, macOn: false } }));
+  const rest = { ...b.c.state };
+  for (const k of ["keys", "keyNames", "keyActs"]) delete rest[k];
+  b.copy["read"] = fakeRead({ status: 200, body: { ...b.c, hash: "h-nokeys", state: { ...rest, bots: rest.bots.map((x) => ({ ...x, keys: undefined })) } } }).read;
+  await b.copy.refresh();
+  assert.deepEqual(b.copy.acts().map((p) => [p.state, p.error]), [["failed", ACT_ACCESS_CHANGED]]);
+});
+
+await check("a bot's Keys card in a shared workspace: only for someone with Keys there", async () => {
+  const { BotKeys } = await import(`${rootUrl}/components/app/keys.tsx`);
+  const { copy } = await keysCopy();
+  const st = viewState(own(), copy.openNow(), copy.data(), {}, []);
+  assert.notEqual(BotKeys({ state: st, bot: st.bots[0], onAdd: noop, className: "" }), null);
+  const none = await keysCopy({ keys: false });
+  const st2 = viewState(own(), none.copy.openNow(), none.copy.data(), {}, []);
+  assert.equal(BotKeys({ state: st2, bot: st2.bots[0], onAdd: noop, className: "" }), null);
 });
 
 console.log(`${passed} passed, ${failures} failed`);

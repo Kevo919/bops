@@ -1,12 +1,12 @@
 "use client";
 
-import { useContext, useEffect, useRef, useState } from "react";
-import type { BrowserActivity, BrowserEvent, BrowserFrameMeta, BrowserMethod, BrowserPerson } from "@/cloud/protocol";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import type { BrowserActivity, BrowserEvent, BrowserFrameMeta, BrowserMethod, BrowserPerson, BrowserTab } from "@/cloud/protocol";
 import type { Bot } from "@/lib/types";
 import { initialsFrom } from "./account";
 import { BrowserCursors, cursorFeed } from "./browser-cursor";
 import { Mascot } from "./mascot";
-import { BrowserGoTo, toAddress } from "./panel-tabs";
+import { BrowserGoTo, hostOf, toAddress } from "./panel-tabs";
 
 /*
  * The bot's browser, beside the chat: the page in front of the Chrome of the screen its task holds, live, for the owner
@@ -24,7 +24,13 @@ import { BrowserGoTo, toAddress } from "./panel-tabs";
  * frees it. Pressing the page while the bot has it takes over at once; that press never reaches the page.
  *
  * A link opened here (BrowserGoTo: one in the bot's message, a web tab's "Open in Boppy's browser") goes there in the
- * viewer's control at once, unless a bot step is using the browser right then: then it asks first, over the page.
+ * viewer's control at once, unless a bot step is using the browser right then: then it asks first, over the page. It
+ * opens in a new tab, the bot's own page left as it was (a sign in the bot asked for opens on its own page instead),
+ * where the computer's runner and Bops Cloud know tabs (the stream says "tabs"); else in the tab in front, as before.
+ *
+ * The browser's tabs show as a strip once it has two or more, oldest first, so none moves as the front changes; the one
+ * in front is raised (form, not colour). Pressing another switches to it, taking over first when nobody has control (as
+ * pressing the page does); in control, each can be closed. Hand back puts the bot's own tab in front again (the runner).
  */
 
 type Page = { url: string; title: string; back: number | null };
@@ -66,8 +72,28 @@ const mods = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey
 /** Keys that aren't text, as Chrome's key codes. Enter carries its "\r" so a form submits. */
 const KEY_CODES: Record<string, number> = { Enter: 13, Backspace: 8, Tab: 9, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, Home: 36, End: 35, PageUp: 33, PageDown: 34 };
 const BUTTON = ["left", "middle", "right"] as const;
-/** Moves and scrolls go at most this often: the last move always (where the pointer stopped), scrolls added up. */
-const MOVE_MS = 50;
+/**
+ * Moves and scrolls go at most this often (about 60 a second): the last move always (where the pointer stopped), scrolls
+ * added up. Inputs reach Bops Cloud on one socket now (lib/server/browser-view.ts), and a move still waiting is replaced
+ * by the next (act), so this many never queue up, even by POST to a Bops Cloud from before the socket.
+ */
+const MOVE_MS = 16;
+
+type ActBody = { act: "take" | "release" | "input"; method?: BrowserMethod; params?: unknown };
+/** An act waiting to be sent, for the bot and workspace it was made in; `sent` settles once Bops answered it. */
+type Queued = { body: ActBody; bot: string; project: string; sent: Promise<void>; done: () => void };
+type Wheel = { x: number; y: number; deltaX: number; deltaY: number };
+/** A move or a scroll: one still waiting is replaced by a later one of its kind. Anything else is never replaced. */
+const laterWins = (b: ActBody): "move" | "wheel" | null => {
+  const type = b.act === "input" && b.method === "Input.dispatchMouseEvent" ? (b.params as { type?: string } | undefined)?.type : null;
+  return type === "mouseMoved" ? "move" : type === "mouseWheel" ? "wheel" : null;
+};
+/** Two scrolls as one: where the later one is, by both their distances. */
+const addWheel = (was: unknown, next: unknown) => {
+  const a = was as Wheel;
+  const b = next as Wheel;
+  return { ...b, deltaX: a.deltaX + b.deltaX, deltaY: a.deltaY + b.deltaY };
+};
 
 /**
  * `project`: the shared workspace the window shows (its Orgo id; none: the user's own), sent with the stream and every
@@ -76,12 +102,14 @@ const MOVE_MS = 50;
  * edge over (its bar is the tab's, as a web tab's is).
  */
 export function BotBrowser({ bot, project = "", hidden = false, inset = false }: { bot: Bot; project?: string; hidden?: boolean; inset?: boolean }) {
-  const [frame, setFrame] = useState<{ src: string; meta: BrowserFrameMeta } | null>(null);
+  const [frame, setFrame] = useState<{ meta: BrowserFrameMeta } | null>(null);
   const [page, setPage] = useState<Page | null>(null);
   const [control, setControl] = useState<{ by: BrowserPerson | null; you: boolean }>({ by: null, you: false });
   const [refused, setRefused] = useState<Refused | null>(null);
   const [connected, setConnected] = useState<boolean | null>(null);
   const [activity, setActivity] = useState<BrowserActivity | null>(null);
+  // The browser's tabs, once the stream says them (null: a runner or Bops Cloud from before tabs; links open in place).
+  const [tabs, setTabs] = useState<{ tabs: BrowserTab[]; front: string | null } | null>(null);
   // The stream cut (Bops not answering): said in place of the page, with Try again (a new stream: `attempt`).
   const [cut, setCut] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -90,9 +118,40 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
   const [feed] = useState(cursorFeed);
   const [typing, setTyping] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
-  const shot = useRef<HTMLImageElement>(null);
+  const shot = useRef<HTMLCanvasElement | null>(null);
+  // The newest frame, decoded, drawn on one canvas drawn in software (willReadFrequently), and the one before it freed.
+  // Each frame as a new image (an <img> given a new data URL, or a canvas drawn on the GPU) left a new texture in the
+  // graphics process each time: it held about 300 MB more while the browser streamed.
+  const last = useRef<ImageBitmap | null>(null);
+  const frames = useRef(0);
+  const paint = useCallback(() => {
+    const c = shot.current;
+    const b = last.current;
+    if (!c || !b) return;
+    if (c.width !== b.width) c.width = b.width;
+    if (c.height !== b.height) c.height = b.height;
+    c.getContext("2d", { willReadFrequently: true })?.drawImage(b, 0, 0);
+    c.dataset.drawn = "";
+  }, []);
+  const canvas = useCallback(
+    (c: HTMLCanvasElement | null) => {
+      shot.current = c;
+      paint();
+    },
+    [paint],
+  );
+  useEffect(
+    () => () => {
+      last.current?.close();
+      last.current = null;
+    },
+    [],
+  );
   const surface = useRef<HTMLDivElement>(null);
-  const sending = useRef(Promise.resolve());
+  // Acts not sent yet, oldest first, and whether one is on its way (they go one at a time, in order).
+  const queue = useRef<Queued[]>([]);
+  const sending = useRef(false);
+  const probePending = useRef(0);
   const lastMove = useRef(0);
   const held = useRef<{ move?: Record<string, unknown>; wheel?: { x: number; y: number; deltaX: number; deltaY: number }; timer?: ReturnType<typeof setTimeout> }>({});
   const meta = useRef<BrowserFrameMeta | null>(null);
@@ -103,11 +162,11 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
   // A link to open here, from BrowserGoTo, until it's opened or let go; taken once (the ask is dropped then).
   const goTo = useContext(BrowserGoTo);
   const asked = goTo?.go ?? null;
-  const [link, setLink] = useState<string | null>(null);
+  const [link, setLink] = useState<{ url: string; here: boolean } | null>(null);
   const [linkAt, setLinkAt] = useState(0);
   if (asked && asked.botId === bot.id && asked.at !== linkAt && !hidden) {
     setLinkAt(asked.at);
-    setLink(asked.url);
+    setLink({ url: asked.url, here: !!asked.here });
   }
   useEffect(() => {
     if (asked && asked.botId === bot.id && !hidden) goTo?.took(asked.at);
@@ -116,6 +175,7 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
   // Watching: only while the tab shows.
   useEffect(() => {
     if (hidden) return;
+    const decoding = frames;
     const es = new EventSource(`/api/browser?${new URLSearchParams({ bot: bot.id, ...(project ? { project } : {}) })}`);
     const on = <T extends BrowserEvent["t"]>(t: T, f: (e: Extract<BrowserEvent, { t: T }>) => void) =>
       es.addEventListener(t, (m) => {
@@ -127,9 +187,21 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
     es.onerror = () => setCut(true);
     on("frame", (e) => {
       meta.current = e.meta;
-      setFrame({ src: `data:image/jpeg;base64,${e.data}`, meta: e.meta });
+      setFrame({ meta: e.meta });
+      const n = ++frames.current;
+      void createImageBitmap(new Blob([Uint8Array.from(atob(e.data), (ch) => ch.charCodeAt(0))], { type: "image/jpeg" })).then(
+        (b) => {
+          // A newer frame came while this one decoded: it's drawn instead.
+          if (n !== frames.current) return b.close();
+          last.current?.close();
+          last.current = b;
+          paint();
+        },
+        () => {},
+      );
     });
     on("page", (e) => setPage({ url: e.url, title: e.title, back: e.back }));
+    on("tabs", (e) => setTabs({ tabs: e.tabs, front: e.front }));
     on("control", (e) => {
       setControl({ by: e.by, you: e.you });
       setKnown(true);
@@ -156,12 +228,15 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
     });
     return () => {
       es.close();
+      // A frame still decoding is stale now: it frees itself when it's done.
+      decoding.current++;
       clearTimeout(held.current.timer);
       held.current = {};
       setControl({ by: null, you: false });
       setKnown(false);
+      setTabs(null);
     };
-  }, [bot.id, project, hidden, feed, attempt]);
+  }, [bot.id, project, hidden, feed, attempt, paint]);
 
   // A note (an input refused) goes after a while.
   useEffect(() => {
@@ -170,15 +245,58 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
     return () => clearTimeout(t);
   }, [note]);
 
-  /** One act, after the ones before it (typing stays in order). */
-  const act = (body: { act: "take" | "release" | "input"; method?: BrowserMethod; params?: unknown }) => {
-    const run = sending.current.then(async () => {
-      const res = await fetch("/api/browser", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ bot: bot.id, ...(project ? { project } : {}), ...body }) }).catch(() => null);
-      if (!res) return setNote("Couldn't reach Bops. Try again.");
-      if (!res.ok) setNote(((await res.json().catch(() => ({}))) as { error?: string }).error ?? "That didn't go through.");
-    });
-    sending.current = run.catch(() => {});
-    return run;
+  /** Opt-in latency probe (docs/BROWSER-SPEED.md): a mouse act's queued, sent and settled times. Silent otherwise. */
+  const timing = (q: Queued, phase: "queued" | "sent" | "settled") => {
+    if (process.env.BOPS_BROWSER_PROBE !== "1" || q.body.method !== "Input.dispatchMouseEvent") return;
+    if (phase === "queued") probePending.current++;
+    const p = q.body.params as { type?: string; x?: number; y?: number } | undefined;
+    window.dispatchEvent(new CustomEvent("bops-browser-probe", { detail: { phase, at: performance.timeOrigin + performance.now(), depth: probePending.current - 1, type: p?.type, x: p?.x, y: p?.y } }));
+    if (phase === "settled") probePending.current--;
+  };
+  /** The acts waiting, sent one at a time in order, each when the one before it is answered. */
+  const pump = async () => {
+    if (sending.current) return;
+    sending.current = true;
+    try {
+      for (let q; (q = queue.current.shift()); ) {
+        timing(q, "sent");
+        try {
+          const res = await fetch("/api/browser", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ bot: q.bot, ...(q.project ? { project: q.project } : {}), ...q.body }) }).catch(() => null);
+          if (!res) setNote("Couldn't reach Bops. Try again.");
+          else if (!res.ok) setNote(((await res.json().catch(() => ({}))) as { error?: string }).error ?? "That didn't go through.");
+        } finally {
+          timing(q, "settled");
+          q.done();
+        }
+      }
+    } finally {
+      sending.current = false;
+    }
+  };
+  /**
+   * One act, after the ones before it: presses, releases, keys and pages in order, never dropped. A move or a scroll still
+   * waiting, with only moves and scrolls after it, is replaced by the newer one of its kind (latest wins; scrolls added
+   * up), so at most one of each waits there and moving never queues up ahead of a press.
+   */
+  const act = (body: ActBody): Promise<void> => {
+    const kind = laterWins(body);
+    let i = queue.current.length - 1;
+    if (kind) while (i >= 0 && laterWins(queue.current[i].body) && laterWins(queue.current[i].body) !== kind) i--;
+    const was = i >= 0 ? queue.current[i] : null;
+    const same = kind && was && laterWins(was.body) === kind && was.bot === bot.id && was.project === project ? was : null;
+    if (same) {
+      timing(same, "settled");
+      same.body = kind === "wheel" ? { ...body, params: addWheel(same.body.params, body.params) } : body;
+      timing(same, "queued");
+      return same.sent;
+    }
+    let done = () => {};
+    const sent = new Promise<void>((r) => (done = r));
+    const q: Queued = { body, bot: bot.id, project, sent, done };
+    timing(q, "queued");
+    queue.current.push(q);
+    void pump();
+    return sent;
   };
   const input = (method: BrowserMethod, params: unknown) => (control.you ? void act({ act: "input", method, params }) : undefined);
 
@@ -198,6 +316,8 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
     if (!p) return;
     const params = { type, ...p, button: type === "mouseMoved" ? (e.buttons & 1 ? "left" : "none") : (BUTTON[e.button] ?? "left"), clickCount: type === "mouseMoved" ? 0 : Math.min(3, e.detail || 1), modifiers: mods(e) };
     if (type === "mouseMoved") return often({ move: params });
+    // Their own press rings at once where they pressed, rather than once the page's answer comes back.
+    if (type === "mousePressed") feed.ring(p);
     // A press or release lands after the move held back for it, where the pointer is.
     flushHeld();
     input("Input.dispatchMouseEvent", params);
@@ -230,11 +350,15 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
     surface.current?.focus();
   };
   const handBack = () => void act({ act: "release" });
-  /** The page goes to `url`: taking over first unless the viewer has it (acts go in order, so it lands in their control). */
-  const openHere = async (url: string) => {
+  /**
+   * A link opens: in a new tab (or, `here`, the tab in front), taking over first unless the viewer has it (acts go in
+   * order, so it lands in their control). Without tabs from the stream, in the tab in front.
+   */
+  const openHere = async (url: string, here = false) => {
     setLink(null);
     if (!control.you) await take();
-    await act({ act: "input", method: "Page.navigate", params: { url } });
+    if (tabs && !here) await act({ act: "input", method: "Target.createTarget", params: { url } });
+    else await act({ act: "input", method: "Page.navigate", params: { url } });
   };
 
   // Out of reach: the computer isn't connected, the stream is cut, or Bops Cloud can't be reached (it comes back by itself).
@@ -242,13 +366,22 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
   const { look, line, action } = lookOf({ bot: bot.name, control, activity, owner: !project, reachable: !away });
   // Nobody has it and the page is there: pressing the page takes over.
   const pressTakes = !control.by && !away && !!frame && !asking;
+  /** Another tab to the front: taking over first when nobody has control (as pressing the page does). */
+  const switchTo = async (id: string) => {
+    if (id === tabs?.front) return;
+    if (!control.you) {
+      if (!pressTakes) return;
+      await take();
+    }
+    await act({ act: "input", method: "Target.activateTarget", params: { targetId: id } });
+  };
   // A link to open: at once when the viewer has control, or nobody has and no bot step is using it; else asked first.
   const them = control.by && !control.you ? firstName(control.by.name) : null;
   const linkWaits = !!link && known && !away && !control.you && (!!them || activity?.step === "browsing");
   useEffect(() => {
     if (!link || !known || away || !frame || linkWaits || asking) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- an act in answer to the stream (it said who has control), once each link
-    void openHere(link);
+    void openHere(link.url, link.here);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once each link, when the browser is ready for it
   }, [link, known, away, frame, linkWaits, asking]);
   const button = "flex size-7 items-center justify-center rounded-lg text-[color:var(--ht-3a3a38)] hover:bg-[color:var(--hb-f2f2f0)] disabled:opacity-30 disabled:hover:bg-transparent";
@@ -269,6 +402,17 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
 
   return (
     <div className={`min-h-0 flex-1 flex-col ${inset ? "-mx-5 -mb-4 -mt-4" : ""} ${hidden ? "hidden" : "flex"}`} aria-label={`${bot.name}'s browser`} data-bot-browser={bot.id} data-browser-look={look}>
+      {tabs && tabs.tabs.length > 1 && (
+        <BrowserTabs
+          bot={bot.name}
+          tabs={tabs}
+          you={control.you}
+          mayTake={pressTakes}
+          busy={them ? `${them} has control` : `${bot.name} is using its browser`}
+          onSwitch={(id) => void switchTo(id)}
+          onClose={(id) => void act({ act: "input", method: "Target.closeTarget", params: { targetId: id } })}
+        />
+      )}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-[color:var(--h-f0f0ee)] px-2.5">
         <button className={button} aria-label="Back" title={control.you ? "Back" : "Take over to go back"} disabled={!control.you || page?.back == null} onClick={() => page?.back != null && input("Page.navigateToHistoryEntry", { entryId: page.back })}>
           <svg width="12" height="12" viewBox="0 0 14 14" aria-hidden>
@@ -390,8 +534,7 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
               </button>
             </div>
           ) : frame ? (
-            // eslint-disable-next-line @next/next/no-img-element -- a live frame (a data URL many times a second), not an asset to optimize
-            <img ref={shot} src={frame.src} alt={page?.title ? `${bot.name}'s browser: ${page.title}` : `${bot.name}'s browser`} draggable={false} className="block h-full w-full select-none" />
+            <canvas ref={canvas} role="img" aria-label={page?.title ? `${bot.name}'s browser: ${page.title}` : `${bot.name}'s browser`} data-browser-frame className="block h-full w-full select-none" />
           ) : (
             <div className="flex h-full w-full items-center justify-center px-8 text-center text-[13px] leading-5 text-[color:var(--ht-6b6b6b)]">{`Opening ${bot.name}'s browser…`}</div>
           )}
@@ -410,7 +553,7 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
                 {them ? `${them} has control. The link opens here once they hand back, or open it in a web tab.` : `${bot.name} is using its browser. Open the link now? ${bot.name} waits until you hand back.`}
               </span>
               {!them && (
-                <button onClick={() => void openHere(link)} className="shrink-0 rounded-full bg-[color:var(--hb-0a0a0a)] px-3 py-1.5 text-[13px] font-semibold leading-4 text-[color:var(--bops-on-fill)]">
+                <button onClick={() => void openHere(link.url, link.here)} className="shrink-0 rounded-full bg-[color:var(--hb-0a0a0a)] px-3 py-1.5 text-[13px] font-semibold leading-4 text-[color:var(--bops-on-fill)]">
                   Take over and open
                 </button>
               )}
@@ -427,6 +570,50 @@ export function BotBrowser({ bot, project = "", hidden = false, inset = false }:
         )}
         {control.you && <p className="text-[13px] leading-4 text-[color:var(--ht-6b6b6b)]">{`What you type here stays in ${bot.name}'s browser and never goes to the chat.`}</p>}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The browser's tabs, oldest first, the one in front raised (form, not colour). `you`: the viewer has control (each tab
+ * switches, and closes); `mayTake`: nobody has, so pressing one takes over and switches; else they're read only, saying
+ * who has it (`busy`).
+ */
+function BrowserTabs({ bot, tabs, you, mayTake, busy, onSwitch, onClose }: { bot: string; tabs: { tabs: BrowserTab[]; front: string | null }; you: boolean; mayTake: boolean; busy: string; onSwitch: (id: string) => void; onClose: (id: string) => void }) {
+  return (
+    <div role="tablist" aria-label={`${bot}'s tabs`} data-browser-tabs className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-[color:var(--h-f0f0ee)] px-2.5">
+      {tabs.tabs.map((t) => {
+        const front = t.id === tabs.front;
+        const name = t.title.trim() || hostOf(t.url) || "New tab";
+        const may = front || you || mayTake;
+        return (
+          <div key={t.id} className={`group/btab flex h-7 min-w-0 max-w-[200px] shrink items-center rounded-[9px] ${front ? "bg-white shadow-[0_0_0_1px_var(--h-e2e2df),0_1px_2px_rgb(10_10_10_/_0.06)]" : may ? "hover:bg-[color:var(--hb-f2f2f0)]" : ""}`}>
+            <button
+              role="tab"
+              aria-selected={front}
+              data-browser-tab={t.id}
+              disabled={!may}
+              title={front ? t.url : you ? `Switch to ${name}` : may ? `Take over and switch to ${name}` : `${name} · ${busy}`}
+              onClick={() => !front && onSwitch(t.id)}
+              className={`flex min-w-0 flex-1 items-center py-1 pl-2.5 ${you ? "pr-1" : "pr-2.5"} text-left text-[13px] leading-4 disabled:cursor-default ${front ? "font-medium text-ink" : "text-[color:var(--ht-6b6b6b)]"}`}
+            >
+              <span className="min-w-0 truncate">{name}</span>
+            </button>
+            {you && (
+              <button
+                aria-label={`Close ${name}`}
+                title={`Close ${name}`}
+                onClick={() => onClose(t.id)}
+                className={`mr-1 flex size-5 shrink-0 items-center justify-center rounded-md text-[color:var(--ht-9a9a98)] hover:bg-[color:var(--hb-eeeeec)] hover:text-ink focus:opacity-100 ${front ? "" : "opacity-0 group-hover/btab:opacity-100"}`}
+              >
+                <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden>
+                  <path d="M1 1l6 6M7 1L1 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

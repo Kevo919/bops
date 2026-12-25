@@ -20,7 +20,7 @@ const ownAddresses = Object.values(networkInterfaces())
   .map((a) => a!.address);
 
 const nextConfig: NextConfig = {
-  env: { BOPS_APP_VERSION: version },
+  env: { BOPS_APP_VERSION: version, BOPS_BROWSER_PROBE: process.env.BOPS_BROWSER_PROBE === "1" ? "1" : "" },
   allowedDevOrigins: ownAddresses,
   // A second app from this folder at once (the local two-person stack, scripts/dev-two-person.mjs) builds into a
   // folder of its own, as next dev locks its own. Unset, as everywhere else, it's Next's .next.

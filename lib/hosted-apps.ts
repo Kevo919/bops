@@ -12,6 +12,7 @@
  * Imported by the window and the Mac server.
  */
 
+import type { GithubMirror } from "@/cloud/github-config";
 import { siteOf, workBot, workspaceOf, type Bot, type BotSite } from "./types";
 
 export type DeployState = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "superseded";
@@ -54,6 +55,12 @@ export type AppHosting = {
    */
   passwordSet?: PasswordSet;
   /**
+   * Its own site's settings saved for Published before it has a Published project (made only when it's first
+   * published, or a domain is pointed at it): its Preview is made with them while there's none, and Published with
+   * them once it's made (then they live on its project, and this goes).
+   */
+  settings?: SiteSettings;
+  /**
    * More sites of the same repo on the same computer (one repo holding a few apps, each started its own
    * way), in the order they were added. The app's own site is the one above, named as the app; each of
    * these is a deploy project of its own there, with its own name (which its address takes), port and
@@ -77,7 +84,20 @@ export type AppHosting = {
    * it when the app passes to it). None while only its own bot works on it. They stay on the computer it leaves.
    */
   copies?: string[];
+  /**
+   * Its production is on GitHub (lib/server/github-mirror.ts): Ingot stays where it's worked on and previewed, and
+   * Publish puts what the Preview serves into `path` of `repo`'s `branch` with the owner's GITHUB_TOKEN, where that
+   * repo's own workflow deploys it. Unset, Publish deploys on Orgo as ever.
+   */
+  github?: GithubMirror;
 };
+
+/**
+ * Where an app's production lives on GitHub (AppHosting.github), and the one check of what the window sends for it: in
+ * cloud/github-config.ts, which Bops Cloud checks an Admin's setting with too (cloud/members.ts githubHere).
+ */
+export type { GithubMirror } from "@/cloud/github-config";
+export { cleanGithubMirror, keepsPoint } from "@/cloud/github-config";
 
 /** A site's deploy project left on a computer the app moved off (AppHosting.behind). */
 export type AppProjectBehind = { site: string; computerId: string; projectId: string };
@@ -87,7 +107,10 @@ export type AppProjectBehind = { site: string; computerId: string; projectId: st
  * Preview link's label (a copy, as AppHosting.preview); its Local's port and the Local addresses told for Google,
  * as AppHosting.localPort and toldGoogle say of the app's own; its Preview password's, as passwordOff and passwordSet do.
  */
-export type AppSiteHosting = { name: string; projectId?: string; url?: string; preview?: string; localPort?: number; toldGoogle?: string[]; passwordOff?: true; passwordSet?: PasswordSet };
+export type AppSiteHosting = { name: string; projectId?: string; url?: string; preview?: string; localPort?: number; toldGoogle?: string[]; passwordOff?: true; passwordSet?: PasswordSet; settings?: SiteSettings };
+
+/** A site's settings kept before it has a Published project (AppHosting.settings), as Orgo names them: its port, how it's built and started, and its health check's path. */
+export type SiteSettings = { port?: number; install_cmd?: string; build_cmd?: string; start_cmd?: string; health_path?: string };
 
 /** When Bops set a Preview's password (ms), and the id of the Preview deploy live then (null: none yet). */
 export type PasswordSet = { at: number; live: string | null };
@@ -330,7 +353,101 @@ export type AppCommitsAnswer = { commits: AppCommit[]; head: string | null; next
  * GET /api/hosted-apps?ws= . `enabled` false with `why` when deploying can't work here (signed out,
  * self-hosted, or Orgo answers that hosting isn't open to this account); the apps are still listed.
  */
-export type HostedAppsAnswer = { enabled: boolean; why?: string; apps: HostedApp[] };
+export type HostedAppsAnswer = { enabled: boolean; why?: string; apps: HostedApp[]; room?: ComputerRoom[] };
+
+/* ---------------- How many more apps a computer has room for ---------------- */
+
+/**
+ * How much room a computer has for apps (lib/server/hosted-apps.ts roomOn), as orgo-web counts what's on it: its deploy
+ * projects (`used`: every one, deployed or not) and public URLs (`urlsUsed`), each against the cap orgo-web puts on
+ * every computer (`limit`, `urlsLimit`; negative: no cap, so that one never runs out), and how many more new apps fit
+ * there (`apps`: each takes what Bops makes for a first deploy, lib/server/hosted-apps.ts NEW_APP_TAKES). `urlsFirst`:
+ * the public URLs run out before the deploy projects do, so the line says those.
+ */
+export type AppsRoom = { used: number; limit: number; urlsUsed: number; urlsLimit: number; apps: number; urlsFirst?: true };
+
+/**
+ * A computer's room as the owner's Your Apps shows it (HostedAppsAnswer.room), one for each computer the workspace's apps
+ * are on and its main bot's (`main`: where a new app goes): the computer, and the name of the bot it's named for.
+ */
+export type ComputerRoom = AppsRoom & { computerId: string; bot: string; main?: true };
+
+/**
+ * What a deploy makes on its computer: deploy projects and public URLs, besides `newApps`, sites deployed for the first
+ * time, each taking what a new app takes (counted on the server alone: lib/server/hosted-apps.ts NEW_APP_TAKES).
+ */
+export type RoomTakes = { projects: number; urls: number; newApps?: number };
+
+/** Whether what a deploy makes (`t`) fits in a computer's room. */
+export const roomFits = (r: AppsRoom, t: RoomTakes) =>
+  (t.projects <= 0 || r.limit < 0 || r.used + t.projects <= r.limit) && (t.urls <= 0 || r.urlsLimit < 0 || r.urlsUsed + t.urls <= r.urlsLimit);
+
+/** How a computer's room is said (the owner's Your Apps words, components/app/hosted-apps.tsx, and members', shared-apps.tsx). */
+export const ROOM_WORDS = {
+  computer: (bot: string) => `${bot}'s computer`,
+  /** A computer named for the apps on it, where its bot isn't one the viewer sees (a member's Your Apps). */
+  computerOf: (apps: string[]) => {
+    const shown = apps.length > 3 ? [...apps.slice(0, 2), `${apps.length - 2} more`] : apps;
+    const list = shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : (shown[0] ?? "");
+    return `the computer ${list} ${apps.length === 1 ? "is" : "are"} on`;
+  },
+  roomFor: (computer: string, apps: number) => `Room for ${apps} more ${apps === 1 ? "app" : "apps"} on ${computer}.`,
+  deploysUsed: (used: number, limit: number) => `${used} of ${limit} deploys used.`,
+  urlsUsed: (used: number, limit: number) => `${used} of ${limit} web addresses used.`,
+  fullDeploys: (used: number, limit: number) => `${used} of ${limit} deploys.`,
+  full: (computer: string, what: string) => `${computer.charAt(0).toUpperCase()}${computer.slice(1)} is full: ${what} Remove an app or a left over to add another.`,
+};
+
+/**
+ * A computer's room in one quiet line (`computer`: its name, "Boppy's computer"): how many more apps fit and how much of
+ * what runs out first is used, or that it's full (no new app fits) and what to do. The deploys are said, or the public
+ * URLs when they run out first.
+ */
+export function roomLine(r: AppsRoom, computer: string, w: typeof ROOM_WORDS = ROOM_WORDS): string {
+  if (r.apps > 0) return `${w.roomFor(computer, r.apps)} ${r.urlsFirst ? w.urlsUsed(r.urlsUsed, r.urlsLimit) : w.deploysUsed(r.used, r.limit)}`;
+  return w.full(computer, r.urlsFirst ? w.urlsUsed(r.urlsUsed, r.urlsLimit) : w.fullDeploys(r.used, r.limit));
+}
+
+/**
+ * What a deploy to some sites' Preview makes on their computer: a site with neither a Published nor a Preview project
+ * yet is deployed for the first time (`newApps`: it takes what a new app takes); else a deploy project for a Preview with
+ * none, and a public URL for one with no link (ensurePreview). Publish (`publish`): a Published project for each site
+ * whose Preview serves something and has none (ensureProd). A site whose Preview wasn't read (`preview` unsaid: Orgo
+ * couldn't say) is counted as making nothing, so nothing is held for it.
+ */
+export function roomTakes(sites: { projectId: string | null; preview?: { projectId: string | null; url: string | null; serving: string | null } | null }[], publish = false): RoomTakes {
+  const t = { projects: 0, urls: 0, newApps: 0 };
+  for (const s of sites) {
+    if (!s.preview) continue;
+    if (publish) {
+      if (s.preview.serving && !s.projectId) t.projects++;
+      continue;
+    }
+    if (!s.projectId && !s.preview.projectId) {
+      t.newApps++;
+      continue;
+    }
+    if (!s.preview.projectId) t.projects++;
+    if (!s.preview.url) t.urls++;
+  }
+  return t;
+}
+
+/**
+ * The full line said beside a Deploy or Publish before it's pressed (undefined: nothing to say), only while the computer
+ * is full (no new app fits): for a first deploy of a site (`newApps`), its full line as it is; for a deploy that makes a
+ * Preview or a Published project alone, when that doesn't fit, naming what runs out for it. A deploy that makes nothing
+ * (one of an app that has its projects) is never held, nor one where the room couldn't be read.
+ */
+export function roomHeld(r: AppsRoom | undefined, computer: string, t: RoomTakes, w: typeof ROOM_WORDS = ROOM_WORDS): string | undefined {
+  if (!r || r.apps > 0) return undefined;
+  if (t.newApps) return roomLine(r, computer, w);
+  if ((!t.projects && !t.urls) || roomFits(r, t)) return undefined;
+  // (What this deploy can't get said: the deploys when its projects don't fit, else the public URLs.)
+  const { urlsFirst: _first, ...rest } = r;
+  void _first;
+  return roomLine(roomFits(r, { projects: t.projects, urls: 0 }) ? { ...rest, apps: 0, urlsFirst: true } : { ...rest, apps: 0 }, computer, w);
+}
 
 /**
  * POST /api/hosted-apps/[name] with { ws, action }:
@@ -368,7 +485,10 @@ export type HostedAppAction =
   | { ws: string; action: "addSite" | "removeSite"; site: string }
   | { ws: string; action: "removeLeftOver"; project: string }
   | { ws: string; action: "preview"; site?: string; label?: string }
-  | { ws: string; action: "restore"; to: string };
+  | { ws: string; action: "restore"; to: string }
+  | { ws: string; action: "github"; github: Omit<GithubMirror, "last"> | null }
+  | { ws: string; action: "githubLink" }
+  | { ws: string; action: "githubPull" };
 
 /**
  * GET /api/hosted-apps/[name]?ws=&restore=<to> (the owner's alone), for Restore's question before it's sent: every
@@ -418,6 +538,14 @@ export type AppDnsInput = { type: string; name: string; value: string; priority?
 export type AppDnsZone = { id: string; domain: string; serving: boolean; ttl: number | null; records: AppDnsRecord[]; error?: string; renewal?: AppRenewal };
 
 export type AppDomainStatus = "pending" | "verifying" | "active" | "failed" | "disabled";
+/** A domain's state in a word: the owner's Your Apps (components/app/hosted-apps.tsx DOMAIN_STATES) and a member's (shared-apps.tsx) alike. */
+export const DOMAIN_WORDS: Record<AppDomainStatus, string> = {
+  pending: "Waiting for its DNS",
+  verifying: "Checking its DNS",
+  active: "Live",
+  failed: "Couldn't be verified",
+  disabled: "Turned off by Orgo",
+};
 
 /** One of the app's domains: one its computer serves on the app's port (orgo-web custom_domains.target_port). */
 export type AppDomain = {
@@ -533,7 +661,11 @@ export type AppSettingsAnswer = {
   said?: string;
   /** Of the Preview's (env=preview): Published's variables' names, so the window says which the Preview doesn't have. */
   prodEnv?: string[];
+  /** The variables it gets from Keys at each build (lib/server/app-keys.ts), names only; `missing`: Keys has none now. */
+  keyed?: AppKeyed[];
 };
+/** A variable an app gets from Keys: its name, the key's, and whether the link is the app's own or every app's. */
+export type AppKeyed = { name: string; key: string; from: "app" | "workspace"; missing?: true };
 export type AppSettingsChange = { ws: string; site?: string; env?: "preview" | "prod"; port?: number | string; install?: string; build?: string; start?: string; health?: string };
 export type AppEnvChange = { ws: string; site?: string; where?: AppEnv; env: Record<string, string | null> };
 
@@ -732,7 +864,20 @@ export type AppsForMembers = {
   apps: Record<string, AppForMembers>;
   /** The workspace's domains bought through Orgo, for Use a domain: sent to Write only (cloud/ws-slice.ts appsFor). */
   owned?: { id: string; domain: string }[];
+  /**
+   * How many more apps each computer the apps are on has room for (MemberRoom), by its room key (cloud/group-key.ts
+   * roomKeyOf of the workspace and the computer's id: never the id, nor its group's key, which names a group to rename).
+   * Sent to Read and Write.
+   */
+  room?: Record<string, MemberRoom>;
 };
+
+/**
+ * A computer's room as members see it (AppsForMembers.room): the numbers (AppsRoom), the apps on it by name (what a
+ * Deploy of one goes by), and the bot it's named for, by id (`bot`: Bops Cloud sends it only to a viewer who sees
+ * that bot; one who doesn't has the computer named for its apps).
+ */
+export type MemberRoom = AppsRoom & { appNames: string[]; bot?: string };
 
 /** One app as members see it (AppsForMembers.apps). */
 export type AppForMembers = {
@@ -765,16 +910,139 @@ export type AppForMembers = {
   settings?: Record<string, AppProjectSettings>;
   /** What members did to it, newest first, at most MEMBER_ACTS: who, what, and how it went (named as the member). */
   acts?: MemberAppAct[];
+  /**
+   * Its left overs on its computer (HostedApp.leftOver), at most MEMBER_LEFT_OVERS: by name and port, `link` for a web
+   * address alone (an id that starts "url:"). Never their ids: a member's "removeLeftOver" names one by its name. Write only.
+   */
+  leftOver?: { name: string; port: number | null; link?: true }[];
 };
 
-/** A member's act on an app, as the owner's Mac did it or refused it (lib/server/member-acts.ts). */
-export type MemberAppAct = { key: string; userId: string; name: string; act: "deploy" | "rollback" | "settings" | "domain"; site?: string; domain?: string; ok: boolean; said?: string; at: number };
+/**
+ * One app as its own computer's runner sees it for members (lib/server/apps-view-share.ts, cloud/apps-view.ts): an
+ * AppForMembers without members' acts (Bops Cloud keeps those) and without any Preview password (Bops Cloud keeps
+ * those too: Workspace.previewPasswords), with the workspace's domains bought through Orgo as that computer may read
+ * them (`owned`). Kept in Bops Cloud's bops.app_views, never in the owner's state.
+ */
+export type AppView = Omit<AppForMembers, "acts" | "sites"> & {
+  sites: Omit<AppForMembers["sites"][number], "previewPassword">[];
+  owned?: { id: string; domain: string }[];
+};
+
+/**
+ * An app someone other than the owner removed (Workspace.appsRemoved), in place of their act on it: who (named as the
+ * member), which app, by their act's key, and how it went. `codeLeft`: they asked for its code to go too, and it's still
+ * in Ingot (a "deleteCode" act, an Admin's, takes it within a day). Written by Bops Cloud when the app's computer says
+ * it's done (cloud/turns.ts withAppRemoved), or by the owner's Mac (lib/server/apps-for-members.ts noteRemoval).
+ */
+export type AppRemoval = { key: string; userId: string; name: string; app: string; ok: boolean; said?: string; codeLeft?: true; at: number };
+/** How many removals a workspace keeps (Workspace.appsRemoved), newest first. */
+export const APPS_REMOVED_KEPT = 10;
+
+/**
+ * A member's act on an app, as the owner's Mac did it or refused it (lib/server/member-acts.ts). `env` "prod": an Admin's
+ * Publish or Roll back on Published. The GitHub ones (cloud/protocol.ts MemberGithubAct) are kept by Bops Cloud too: where
+ * it publishes ("github"), and a Link or Bring in while the app's computer does it (`going`), then how it went
+ * (cloud/turns.ts takeAppJob, finish).
+ */
+export type MemberAppAct = {
+  key: string;
+  userId: string;
+  name: string;
+  act: "deploy" | "rollback" | "settings" | "domain" | "github" | "githubLink" | "githubPull" | "remove" | "removeSite" | "removeLeftOver" | "deleteCode" | "password" | "restore" | "reapply";
+  site?: string;
+  domain?: string;
+  /** A "removeLeftOver": the left over's name (AppForMembers.leftOver). */
+  leftOver?: string;
+  env?: "prod";
+  /** A "password": "new", "on" or "off"; a "restore": the changeset it was put back to. */
+  to?: string;
+  ok: boolean;
+  going?: true;
+  said?: string;
+  at: number;
+};
 
 /** How much members are shown: apps, sites of each, changesets, deploys a site, and acts kept. */
 export const MEMBER_APPS = 30;
 export const MEMBER_COMMITS = 20;
 export const MEMBER_DEPLOYS = 10;
 export const MEMBER_ACTS_KEPT = 10;
+export const MEMBER_LEFT_OVERS = 20;
 
 /** An app's sites by name: its own (named as the app), then AppHosting.sites in order. */
 export const sitesOfHosting = (h: Pick<AppHosting, "sites">, name: string): string[] => [name, ...(h.sites ?? []).map((s) => s.name)];
+
+/* ---------------- What's going on with an app, in a sentence, and the one thing to press ---------------- */
+
+/** The one thing to press for an app now (undefined: nothing; it's up to date, or something is on its way). */
+export type AppNextAction = "update-preview" | "publish" | "connect-domain";
+
+/** What an app's status is made of, however the window has the app (the owner's HostedApp, or a member's SharedApp). */
+export type AppStatusInput = {
+  /** The newest changeset on main (null: nothing committed yet). */
+  head: string | null;
+  /** Its Preview: what it serves and its newest deploy's state (null: no Preview yet). */
+  preview: { serving: string | null; state: DeployState | null } | null;
+  /** Published: what it serves (on GitHub, the changeset last pushed) and its newest deploy's state. */
+  live: { serving: string | null; state: DeployState | null };
+  /** It has a domain Published can live on (or, on GitHub, a repo it's linked to). */
+  domain: boolean;
+  /** Published served something before (a legacy site with no domain publishes all the same). */
+  wasLive: boolean;
+  /** Its computer is gone, and its deploy projects with it. */
+  lost?: boolean;
+  /** Production is on GitHub, and whether it was linked there yet. */
+  github?: { linked: boolean };
+  /** How many changes on main are on the Preview but not live, when the history says (null or absent: not known). */
+  changes?: number | null;
+  /** The newest change's words, when there's one not live, for the long form. */
+  change?: string | null;
+};
+
+/**
+ * An app's status in one plain sentence: what the preview has, whether live is behind it, and what's on its way; with
+ * the one thing to press now (`action`) and how it reads (`tone`: quiet, something waits on the person, something is
+ * being done, or something failed). `detail` names the change that isn't live, for a page with the room for it.
+ */
+export function appStatus(i: AppStatusInput): { sentence: string; detail?: string; action?: AppNextAction; tone: "quiet" | "waits" | "working" | "failed" } {
+  const going = (s: DeployState | null | undefined) => s === "queued" || s === "running";
+  if (i.lost) return { sentence: "Its computer is gone. Update the preview to give it a new home.", action: "update-preview", tone: "waits" };
+  if (!i.head) return { sentence: "Nothing built yet.", tone: "quiet" };
+  if (going(i.preview?.state)) return { sentence: "Updating the preview…", tone: "working" };
+  if (going(i.live.state)) return { sentence: i.github ? "Pushing to GitHub…" : "Publishing…", tone: "working" };
+  // What the preview holds that isn't live is there to publish, the newest change or an earlier version put back on it
+  // (Restore): the preview is "behind" only while it has nothing, or what's live already, and the newest change isn't on it.
+  const holds = !!i.preview?.serving && i.preview.serving !== i.live.serving;
+  const behind = !i.preview?.serving || (i.preview.serving !== i.head && !holds);
+  const canLive = i.domain || i.wasLive || !!i.github;
+  // A failed preview update leaves the preview serving what it did: when that isn't live and can go live, publishing it
+  // is still the press (the failed build is retried with Update preview, beside it or in Technical details).
+  if (i.preview?.state === "failed")
+    return holds && canLive && (!i.github || i.github.linked)
+      ? { sentence: "The last preview update failed. What the preview still has can be published.", action: "publish", tone: "failed" }
+      : { sentence: "The last preview update failed.", action: "update-preview", tone: "failed" };
+  // (The press that can go through now: the preview to update first when it's behind, else publishing again.)
+  if (i.live.state === "failed") return { sentence: "The last publish failed.", action: behind ? "update-preview" : "publish", tone: "failed" };
+  if (behind || !i.preview) return { sentence: "The preview is behind the latest change.", action: "update-preview", tone: "waits" };
+  if (i.github && !i.github.linked) return { sentence: "The preview is ready. Link it to GitHub to publish.", tone: "waits" };
+  if (i.preview.serving === i.live.serving) return canLive ? { sentence: "Live and up to date.", tone: "quiet" } : { sentence: "Not published yet.", action: "connect-domain", tone: "waits" };
+  if (!canLive) return { sentence: "The preview is ready. Connect a domain to publish it.", action: "connect-domain", tone: "waits" };
+  // (An earlier version put back on the preview, to go back to: the history counts no change between live and it.)
+  if (i.preview.serving !== i.head && i.changes === 0) return { sentence: "The preview has an earlier version than live.", ...(i.change ? { detail: i.change } : {}), action: "publish", tone: "waits" };
+  const n = i.changes;
+  const sentence = n == null ? "The preview has changes that aren't live." : n === 1 ? "The preview has 1 change that isn't live." : `The preview has ${n} changes that aren't live.`;
+  return { sentence, ...(i.change ? { detail: i.change } : {}), action: "publish", tone: "waits" };
+}
+
+/**
+ * How many changes on main sit between what's live and what the preview serves, from the history (newest first):
+ * null when either isn't in it (an older page, or nothing live yet), 0 when they're the same.
+ */
+export function changesBetween(commits: { id: string }[], live: string | null, preview: string | null): number | null {
+  if (!preview) return null;
+  const p = commits.findIndex((c) => c.id === preview);
+  if (p < 0) return null;
+  if (!live) return null;
+  const l = commits.findIndex((c) => c.id === live);
+  return l < 0 ? null : Math.max(0, l - p);
+}

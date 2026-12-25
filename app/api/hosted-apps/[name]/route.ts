@@ -1,13 +1,17 @@
 import { appsOpen } from "@/lib/apps-access";
 import { appEnvOf } from "@/lib/hosted-apps";
-import { addSite, deployApp, HostedAppError, makePreview, promoteApp, reapplyApp, removeApp, removeLeftOver, removeSite, restoreApp, restoreConfirm, rollbackApp } from "@/lib/server/hosted-apps";
+import { addSite, deployApp, HostedAppError, linkGithubMirror, makePreview, promoteApp, pullGithubMirror, reapplyApp, removeApp, removeLeftOver, removeSite, restoreApp, restoreConfirm, rollbackApp, setGithubMirror } from "@/lib/server/hosted-apps";
 import { notReady } from "@/lib/server/ready";
 import { sharedOpen } from "@/lib/server/shared";
 import { getState } from "@/lib/server/store";
+import { teammateGoing } from "@/lib/server/teammate-going";
 import { fromBopsWindow } from "@/lib/server/ui-token";
 import { MAIN_WORKSPACE } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+
+/** What this route says to a GitHub change while a workspace someone shared is open: it's done in that workspace's Your Apps. */
+const SHARED_GITHUB = "Change it in this workspace's Your Apps.";
 
 /**
  * Put an app on the web (HostedAppAction in lib/hosted-apps.ts): "deploy" changeset `at` (the newest on main
@@ -19,7 +23,9 @@ export const dynamic = "force-dynamic";
  * "removeLeftOver" { project } one of its left overs; "preview" { site?, label? } its Preview's link made now,
  * with a name the owner chose ahead; "restore" { to } the whole app put back as it was at changeset `to`, as a new
  * changeset on main (hosted-apps.ts restoreApp: the owner's alone, never while a workspace shared with the user is
- * open). Answers { app }. A deploy makes the site public, so it's done only from the Bops window (ui-token.ts): never
+ * open); "github" { github: { repo, branch, path, keep?, dispatch? } | null } where its production is on GitHub, so
+ * Publish pushes there (lib/server/github-mirror.ts), "githubLink" linking it there as both are now, and "githubPull"
+ * bringing GitHub's changes in, GitHub's version winning (the owner's alone too). Answers { app }. A deploy makes the site public, so it's done only from the Bops window (ui-token.ts): never
  * from a page a bot's browser reached this server with.
  */
 const notFromWindow = (request: Request, words = "Apps can only be deployed in the Bops app.") => (fromBopsWindow(request) ? null : Response.json({ error: words }, { status: 403 }));
@@ -62,6 +68,9 @@ export async function POST(request: Request, ctx: { params: Promise<{ name: stri
   const { name } = await ctx.params;
   const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const wsId = str(b.ws) ?? getState().workspace ?? MAIN_WORKSPACE;
+  // A teammate's change to it still going on its computer: this waits (each of these can make a project, or take one down).
+  const theirs = ["deploy", "promote", "reapply", "rollback", "preview", "addSite", "removeSite", "removeLeftOver"].includes(b.action as string) ? teammateGoing(wsId, name) : null;
+  if (theirs) return theirs;
   try {
     const env = appEnvOf(b.env) === "preview" ? ("preview" as const) : undefined;
     // (A deploy goes to the Preview: Published gets only what Publish or Apply variables put there.)
@@ -80,6 +89,13 @@ export async function POST(request: Request, ctx: { params: Promise<{ name: stri
     if (b.action === "addSite") return Response.json(await addSite(wsId, name, b.site));
     if (b.action === "removeSite") return Response.json(await removeSite(wsId, name, b.site));
     if (b.action === "restore") return notOwner() ?? Response.json(await restoreApp(wsId, name, b.to));
+    // Where its production is on GitHub (null: Publish on Orgo again), linking it and bringing GitHub's changes in: this
+    // Bops' own apps. In a workspace someone shared with the user, the shared Your Apps does it there (Bops Cloud checks
+    // who may: cloud/members.ts githubAct), never this Bops on an app of its own by that name.
+    const inShared = () => (sharedOpen() ? Response.json({ error: SHARED_GITHUB }, { status: 403 }) : null);
+    if (b.action === "github") return inShared() ?? Response.json(await setGithubMirror(wsId, name, b.github ?? null));
+    if (b.action === "githubLink") return inShared() ?? Response.json(await linkGithubMirror(wsId, name));
+    if (b.action === "githubPull") return inShared() ?? Response.json(await pullGithubMirror(wsId, name));
     return Response.json({ error: "What should happen to it?" }, { status: 400 });
   } catch (e) {
     return answer(e);
@@ -98,6 +114,8 @@ export async function DELETE(request: Request, ctx: { params: Promise<{ name: st
   const { name } = await ctx.params;
   const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const wsId = str(b.ws) ?? getState().workspace ?? MAIN_WORKSPACE;
+  const theirs = teammateGoing(wsId, name);
+  if (theirs) return theirs;
   try {
     return Response.json(await removeApp(wsId, name, { repo: b.repo }));
   } catch (e) {

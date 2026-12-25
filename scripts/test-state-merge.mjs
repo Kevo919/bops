@@ -10,7 +10,13 @@
 // back to waiting. A thread changed on both sides is the copy of the Bops
 // that runs it (Session.by), with the replies and steps of both and a stop, a move to the Mac or a dismiss
 // asked from elsewhere. A thread, routine or watch kept between us (secret) on either side stays so,
-// whichever side's copy wins: a merge never takes the mark back. Anything else changed on both sides still keeps the merging side's copy whole.
+// whichever side's copy wins: a merge never takes the mark back. A bot's How I work changed on one side only is that side's
+// (an Admin's that Bops Cloud kept never loses to the Mac's older words), as is each other bot field Bops Cloud writes for
+// a teammate (keys, rules, name, effort, where it runs, Just do it, data off, app access, its phone and line, its email
+// and inbox, its voice), and so is a Preview password only Bops Cloud writes (Workspace.previewPasswords), which the Mac's
+// next save carries as it was. A channel link's pairing is one field and its Slack part goes key by key; the owner's
+// phones and the numbers that texted STOP go number by number. Anything else changed on both sides still keeps the
+// merging side's copy whole.
 //
 // Pure functions: nothing reaches Bops Cloud.
 // Usage: node scripts/test-state-merge.mjs
@@ -152,6 +158,141 @@ check("anything else changed on both sides keeps this side's copy whole", () => 
   const deepHere = { id: "w1", routines: [routine({ title: "Here" })] };
   const deepThere = { id: "w1", routines: [routine({ goal: "There" })] };
   assert.deepEqual(M.merge3({ watches: [deep] }, { watches: [deepHere] }, { watches: [deepThere] }).watches, [deepHere]);
+});
+
+check("a bot's How I work changed on one side only is that side's, whatever else either side changed on the bot (an Admin's, kept by Bops Cloud while the Mac was away)", () => {
+  const was = { id: "max", name: "Max", persona: "Sign off as Tara.", computerStatus: "ready" };
+  // This Mac's own change to the bot meanwhile, and the Admin's words Bops Cloud kept (cloud/members.ts personaHere).
+  const here = { ...was, computerStatus: "error" };
+  const by = { name: "Sam", ownerText: "Sign off as Tara." };
+  const there = { ...was, persona: "Keep replies short.", personaBy: by };
+  const mac = M.merge3({ bots: [was] }, { bots: [here] }, { bots: [there] }).bots[0];
+  assert.deepEqual([mac.persona, mac.personaBy, mac.computerStatus], ["Keep replies short.", by, "error"], "the Mac's older words never stand over the Admin's");
+  const other = M.merge3({ bots: [was] }, { bots: [there] }, { bots: [here] }).bots[0];
+  assert.deepEqual([other.persona, other.personaBy], ["Keep replies short.", by], "merged the other way too");
+  // Cleared there (an Admin emptied it): cleared here too, named as theirs.
+  const cleared = { ...there };
+  delete cleared.persona;
+  const empty = M.merge3({ bots: [was] }, { bots: [here] }, { bots: [cleared] }).bots[0];
+  assert.deepEqual([empty.persona, empty.personaBy], [undefined, by]);
+  // Changed on both sides (the owner's own Save here): this side's, as before.
+  const saved = { ...here, persona: "Owner's newer words" };
+  assert.deepEqual(M.merge3({ bots: [was] }, { bots: [saved] }, { bots: [there] }).bots, [saved]);
+});
+
+check("each bot field Bops Cloud writes for a teammate changed on one side only is that side's, field by field: a Mac that only saw the computer change never puts back a key taken away", () => {
+  const was = { id: "max", name: "Max", keys: ["GITHUB", "OPENAI"], permissions: [{ action: "Send an email", resource: "*", effect: "ask" }], effort: "low", runsOn: "auto", autoApprove: false, dataOff: false, access: { a1: "read" }, computerStatus: "ready", computerRam: 4 };
+  // This Mac saw only its computer change (computerStatus, computerRam); Bops Cloud wrote a teammate's change to each field.
+  const here = { ...was, computerStatus: "asleep", computerRam: 8 };
+  const each = {
+    keys: ["GITHUB"],
+    permissions: [...was.permissions, { action: "Call Stripe", resource: "*", effect: "allow" }],
+    name: "Maxine",
+    effort: "high",
+    runsOn: "cloud",
+    autoApprove: true,
+    dataOff: true,
+    access: { a1: "act" },
+  };
+  for (const [k, v] of Object.entries(each)) {
+    const there = { ...was, [k]: v };
+    const got = M.merge3({ bots: [was] }, { bots: [here] }, { bots: [there] }).bots[0];
+    assert.deepEqual(got[k], v, `${k}: the side that changed it`);
+    assert.deepEqual([got.computerStatus, got.computerRam], ["asleep", 8], `${k}: and the Mac's own change too`);
+    assert.deepEqual(M.merge3({ bots: [was] }, { bots: [there] }, { bots: [here] }).bots[0][k], v, `${k}: merged the other way too`);
+    // Taken away there (a field gone): gone here too.
+    const gone = { ...was };
+    delete gone[k];
+    assert.ok(!(k in M.merge3({ bots: [was] }, { bots: [here] }, { bots: [gone] }).bots[0]), `${k}: gone`);
+    // Changed on both sides (to something else each: not a yes or no, which has only one other): this side's, as before.
+    const other = { name: "Mo", keys: ["OPENAI"], access: { a1: "none" }, permissions: [], effort: "medium", runsOn: "mac" };
+    if (k in other) assert.deepEqual(M.merge3({ bots: [was] }, { bots: [{ ...here, [k]: other[k] }] }, { bots: [there] }).bots[0][k], other[k], `${k}: changed on both`);
+  }
+  // All of them at once, with the Mac's own change: every one the cloud's, nothing of the Mac's lost.
+  const all = M.merge3({ bots: [was] }, { bots: [here] }, { bots: [{ ...was, ...each }] }).bots[0];
+  assert.deepEqual(all, { ...here, ...each });
+  // A field Bops Cloud never writes (its computer) still goes by this side's copy whole where both changed the bot.
+  const moved = M.merge3({ bots: [was] }, { bots: [here] }, { bots: [{ ...was, computer: "own", computerId: "c2" }] }).bots[0];
+  assert.deepEqual(moved, here);
+});
+
+check("a bot's phone and line, email and inbox, and voice Bops Cloud writes (a plan change, a rename it follows) changed on one side only are that side's, each pair as one", () => {
+  const was = { id: "max", name: "Max", phone: "+14155550101", phoneLine: { numberId: "n1", agentId: "a1" }, email: "max@bops.example", mail: { inboxId: "i1", podId: "p1" }, voice: "sage", computerStatus: "ready" };
+  const here = { ...was, computerStatus: "asleep" };
+  const each = {
+    phone: { phone: "+14155550102", phoneLine: { numberId: "n2", agentId: "a2", plan: true } },
+    email: { email: "maxine@bops.example", mail: { inboxId: "i1", podId: "p1", past: ["max@bops.example"] } },
+    voice: { voice: "verse" },
+  };
+  for (const [what, v] of Object.entries(each)) {
+    const there = { ...was, ...v };
+    const got = M.merge3({ bots: [was] }, { bots: [here] }, { bots: [there] }).bots[0];
+    assert.deepEqual(got, { ...here, ...v }, `${what}: the side that changed it, and the Mac's own change too`);
+    // One of a pair changed there: the pair is that side's whole.
+    const [first] = Object.keys(v);
+    const half = { ...was, [first]: v[first] };
+    assert.deepEqual(M.merge3({ bots: [was] }, { bots: [here] }, { bots: [half] }).bots[0][first], v[first], `${what}: half the pair`);
+    // Taken away there: gone here too.
+    const gone = { ...was };
+    for (const k of Object.keys(v)) delete gone[k];
+    const left = M.merge3({ bots: [was] }, { bots: [here] }, { bots: [gone] }).bots[0];
+    for (const k of Object.keys(v)) assert.ok(!(k in left), `${what}: ${k} gone`);
+    // Changed on both sides: this side's whole, as before.
+    const mine = { ...here, [first]: "mine" };
+    assert.equal(M.merge3({ bots: [was] }, { bots: [mine] }, { bots: [there] }).bots[0][first], "mine", `${what}: changed on both`);
+  }
+});
+
+/* ---------------- Channels, the owner's phones and STOPs ---------------- */
+
+check("a channel link changed on both sides: this Mac's copy, with who's paired and its code as one from the side that paired it, and Slack's part key by key", () => {
+  const was = { id: "ch_slack", kind: "slack", botId: "boppy", handle: "Acme", pairCode: "4821", pairCodeAt: 100, pairTries: 1, status: "live", at: 1, slack: { accountId: "acc_1", channels: [{ id: "C1", name: "general" }] } };
+  // This Mac read the bot's channels again; Bops Cloud paired the link with the code sent in Slack and learned the DM.
+  const mac = { ...was, slack: { ...was.slack, channels: [{ id: "C1", name: "general" }, { id: "C2", name: "sales" }] }, at: 2 };
+  const cloud = { ...was, owner: "U123", ownerName: "Sam", pairCode: "", pairTries: 0, slack: { ...was.slack, dm: "D9" } };
+  const merged = (m, t) => M.merge3({ channels: [was] }, { channels: [m] }, { channels: [t] }).channels[0];
+  const want = { ...mac, owner: "U123", ownerName: "Sam", pairCode: "", pairTries: 0, slack: { accountId: "acc_1", channels: [{ id: "C1", name: "general" }, { id: "C2", name: "sales" }], dm: "D9" } };
+  assert.deepEqual(merged(mac, cloud), want);
+  assert.deepEqual(M.merge3({ channels: [was] }, { channels: [cloud] }, { channels: [mac] }).channels[0].slack, want.slack, "merged the other way: Slack's part the same");
+  assert.equal(M.merge3({ channels: [was] }, { channels: [cloud] }, { channels: [mac] }).channels[0].owner, "U123");
+  // A new code made here (pairing again) and a pairing there: both changed it, so this Mac's, whole (never one side's owner with the other's code).
+  const fresh = { ...mac, pairCode: "9999", pairCodeAt: 200, pairTries: 0 };
+  const got = merged(fresh, cloud);
+  assert.deepEqual([got.owner, got.ownerName, got.pairCode, got.pairCodeAt, got.pairTries], [undefined, undefined, "9999", 200, 0]);
+  // Unpaired there (owner gone): gone here too.
+  const paired = { ...was, owner: "U1", ownerName: "Sam" };
+  const unpaired = { ...paired };
+  delete unpaired.owner;
+  delete unpaired.ownerName;
+  const out = M.merge3({ channels: [paired] }, { channels: [{ ...paired, at: 5 }] }, { channels: [unpaired] }).channels[0];
+  assert.ok(!("owner" in out) && !("ownerName" in out) && out.at === 5);
+  // Only one side changed the link: that side's, as ever.
+  assert.deepEqual(M.merge3({ channels: [was] }, { channels: [was] }, { channels: [cloud] }).channels[0], cloud);
+});
+
+check("the owner's phones and the numbers that texted STOP, both changed: what either side added stays, what either side removed goes", () => {
+  const p = (number, o = {}) => ({ number, consentAt: 1, ...o });
+  const base = { ownerPhones: [p("+1555000001"), p("+1555000002")], smsOptOut: ["+1555000100", "+1555000101"] };
+  // This Mac linked a phone and dropped one; Bops Cloud linked another (a text claimed) and took a STOP back.
+  const mine = { ownerPhones: [p("+1555000001"), p("+1555000003")], smsOptOut: ["+1555000100", "+1555000101", "+1555000102"] };
+  const theirs = { ownerPhones: [p("+1555000001", { verifiedAt: 5 }), p("+1555000002"), p("+1555000004", { claimedVia: "text" })], smsOptOut: ["+1555000100", "+1555000103"] };
+  const got = M.merge3(base, mine, theirs);
+  assert.deepEqual(got.ownerPhones, [p("+1555000001", { verifiedAt: 5 }), p("+1555000003"), p("+1555000004", { claimedVia: "text" })], "kept by number: theirs where only they changed one");
+  assert.deepEqual(got.smsOptOut, ["+1555000100", "+1555000102", "+1555000103"]);
+  // The other way round: the same numbers.
+  const back = M.merge3(base, theirs, mine);
+  assert.deepEqual(back.ownerPhones.map((x) => x.number).sort(), ["+1555000001", "+1555000003", "+1555000004"]);
+  assert.deepEqual(back.ownerPhones.find((x) => x.number === "+1555000001").verifiedAt, 5);
+  assert.deepEqual([...back.smsOptOut].sort(), ["+1555000100", "+1555000102", "+1555000103"]);
+  // Changed on both (verified here, claimed there): this Mac's.
+  const both = M.merge3(base, { ...mine, ownerPhones: [p("+1555000001", { verifiedAt: 9 })] }, theirs).ownerPhones.find((x) => x.number === "+1555000001");
+  assert.equal(both.verifiedAt, 9);
+  // Not there before on either side (no base): both sides' together.
+  assert.deepEqual(M.merge3(null, { smsOptOut: ["+1555000200"] }, { smsOptOut: ["+1555000201"] }).smsOptOut, ["+1555000200", "+1555000201"]);
+  // Every one removed on one side: none left of those.
+  assert.deepEqual(M.merge3(base, { ...base, smsOptOut: [] }, { ...base, smsOptOut: ["+1555000100", "+1555000101", "+1555000104"] }).smsOptOut, ["+1555000104"]);
+  // Changed on one side only: that side's, as ever.
+  assert.deepEqual(M.merge3(base, base, theirs).ownerPhones, theirs.ownerPhones);
 });
 
 /* ---------------- Threads ---------------- */
@@ -440,8 +581,9 @@ check("an older Bops's kept copy never undoes a bot's rename, own computer or ac
   // Changed the same field both ways: the newer one's.
   const named = M.merge3({ bots: [was] }, { bots: [{ ...was, name: "Sammy" }] }, { bots: [cloud] }, OLD).bots[0];
   assert.equal(named.name, "Samantha");
-  // An ordinary merge still keeps this Mac's copy whole.
-  assert.deepEqual(M.merge3({ bots: [was] }, { bots: [kept] }, { bots: [cloud] }, { device: MAC }).bots, [kept]);
+  // An ordinary merge keeps this Mac's copy, but for the fields Bops Cloud writes for a teammate that only the other side
+  // changed (its name and app access here: state-merge.ts keepBotFields); its own computer stays this Mac's.
+  assert.deepEqual(M.merge3({ bots: [was] }, { bots: [kept] }, { bots: [cloud] }, { device: MAC }).bots, [{ ...kept, name: "Samantha", access: { ca_gmail: "act" } }]);
 });
 
 check("an older Bops's kept copy never gives a routine its clock: an edit made since runs at its time", () => {
@@ -556,6 +698,31 @@ check("an older Bops's kept copy keeps the team chart it doesn't know, and never
   assert.deepEqual(M.merge3(base, odd, newer, OLD).workspaces[0].chain, newer.workspaces[0].chain);
 });
 
+/* ---------------- An app's GitHub setting: one value, kept as Bops Cloud wrote it ---------------- */
+
+check("an app's GitHub setting Bops Cloud kept (an Admin's: cloud/members.ts githubHere) stays through this Mac's save of other fields of the app; changed on both it's never a mix: the side that moved where it publishes goes whole over one that only moved its point", () => {
+  const G = { repo: "example-org/web", branch: "main", path: "formula", keep: ["proxy.ts"], last: { sha: "a1", ingot: "b1", keep: ["proxy.ts"], when: 1 } };
+  const app = (more) => ({ botId: "max", computerId: "c1", previewLive: null, github: G, ...more });
+  const blob = (shop) => ({ workspaces: [{ id: "ws_acme", name: "Acme", hostedApps: { shop } }] });
+  const shopOf = (b) => b.workspaces[0].hostedApps.shop;
+  const base = blob(app());
+  const elsewhere = { repo: "example-org/other", branch: "main", path: "" };
+  // This Mac's Preview deploy moved; Bops Cloud pointed it elsewhere for an Admin (its point gone): both kept.
+  const merged = shopOf(M.merge3(base, blob(app({ previewLive: { id: "d2" } })), blob(app({ github: elsewhere }))));
+  assert.deepEqual([merged.previewLive, merged.github], [{ id: "d2" }, elsewhere]);
+  // This Mac published meanwhile (its point moved): the new destination goes whole, never with the old repo's point.
+  const published = { ...G, last: { sha: "c1", ingot: "d1", keep: ["proxy.ts"], when: 2 } };
+  assert.deepEqual(shopOf(M.merge3(base, blob(app({ github: published })), blob(app({ github: elsewhere })))).github, elsewhere);
+  assert.deepEqual(shopOf(M.merge3(base, blob(app({ github: elsewhere })), blob(app({ github: published })))).github, elsewhere, "whichever side merges");
+  // Back on Orgo (removed) while this Mac moved the point: removed.
+  assert.equal(shopOf(M.merge3(base, blob(app({ github: published })), blob(app({ github: undefined })))).github, undefined);
+  // Both moved only the point (this Mac published, the app's computer brought GitHub's changes in): one side's whole,
+  // never one's commit with the other's changeset: this Mac's, an older Bops's theirs.
+  const pulled = { ...G, last: { sha: "e1", ingot: "f1", keep: ["proxy.ts"], when: 3 } };
+  assert.deepEqual(shopOf(M.merge3(base, blob(app({ github: published })), blob(app({ github: pulled })))).github, published);
+  assert.deepEqual(shopOf(M.merge3(base, blob(app({ github: published })), blob(app({ github: pulled })), OLD)).github, pulled);
+});
+
 /* ---------------- A bot's settings page: kept on its workspace, by bot id ---------------- */
 
 check("a bot's settings page settings (Workspace.botSettings): two Macs setting different bots keep both, field by field", () => {
@@ -645,6 +812,33 @@ check("a bot's settings page settings (Workspace.botSettings): two Macs setting 
 }
 
 {
+  // Workspace.previewPasswords: only Bops Cloud writes it (cloud/preview-passwords.ts); the owner's Mac carries it along.
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  const kept = { "shop/shop": { url: "https://k7p2qxm4wr3d.orgo.dev", password: "Kq7mZ3x", at: 5 } };
+  const blob = (extra = {}) => ({ owner: { name: "Ava" }, workspace: "ws_main", workspaces: [{ id: "ws_main", name: "Main", createdAt: 1, hostedApps: { shop: { botId: "boppy", computerId: "c1" } }, ...extra }], bots: [{ id: "boppy", isMain: true, name: "Boppy" }], chats: [] });
+  check("a Preview password Bops Cloud kept lands on the Mac's merge, and goes back up as it was with the Mac's next save", () => {
+    const base = blob();
+    const mine = clone(base);
+    mine.workspaces[0].name = "Renamed here";
+    mine.owner.name = "Ava B";
+    // Bops Cloud wrote it meanwhile (a version by "cloud"): the Mac's 409, or its read, merges it in.
+    const merged = M.merge3(clone(base), mine, blob({ previewPasswords: kept }));
+    assert.deepEqual(merged.workspaces[0].previewPasswords, kept);
+    assert.equal(merged.workspaces[0].name, "Renamed here");
+    // Its next save over that (the merged blob is its base now): still there, as Bops Cloud wrote it.
+    const later = clone(merged);
+    later.owner.name = "Ava C";
+    const up = M.toShared(M.fromShared(later, "mac_a"), "mac_a");
+    assert.deepEqual(up.workspaces[0].previewPasswords, kept);
+    // A newer one from Bops Cloud over the Mac's copy of the older one: the newer one.
+    const newer = { "shop/shop": { ...kept["shop/shop"], password: "Wq4tY7p", at: 9 } };
+    assert.deepEqual(M.merge3(clone(merged), clone(merged), blob({ previewPasswords: newer })).workspaces[0].previewPasswords, newer);
+    // Taken out there (turned off): out here too.
+    assert.equal(M.merge3(clone(merged), clone(merged), blob()).workspaces[0].previewPasswords, undefined);
+  });
+}
+
+{
   const AVA = "ava@example.com";
   const ws = (e) => [{ id: "x", memberAccess: { [AVA]: e } }];
   check("Use its computer: an older sheet's rewrite drops it, the merge puts it back; turned off stays off", () => {
@@ -656,6 +850,58 @@ check("a bot's settings page settings (Workspace.botSettings): two Macs setting 
     assert.equal(fresh[0].memberAccess[AVA].computer, undefined, "invited again on an older Bops starts fresh");
     const both = M.keepAppsLevels(ws({ others: "none", bots: {}, at: 150 }), [ws({ others: "none", bots: {}, at: 100, apps: "read", computer: "use" })]);
     assert.deepEqual([both[0].memberAccess[AVA].apps, both[0].memberAccess[AVA].computer], ["read", "use"], "Your Apps and it, both");
+  });
+}
+
+{
+  // An app a teammate removed (Workspace.appsRemoved, written by Bops Cloud as the app's computer said it's off the web).
+  const shop = (o = {}) => ({ botId: "max", computerId: "c1", sites: [{ name: "admin" }], ...o });
+  const row = (key, app, at, o = {}) => ({ key, userId: "u_sam", name: "Sam", app, ok: true, at, ...o });
+  const blob = (w) => ({ owner: { name: "Ava" }, workspaces: [{ id: "ws_acme", name: "Acme", ...w }] });
+  const wsOf = (b) => b.workspaces[0];
+  const both = (base, mac, cloud) => [M.merge3(base, mac, cloud), M.merge3(base, cloud, mac)];
+
+  check("removals: every row of both sides, by key, newest first, ten at most", () => {
+    const base = blob({ appsRemoved: [row("k1", "a1", 1)] });
+    const mac = blob({ appsRemoved: [row("k2", "a2", 5), row("k1", "a1", 1)], name: "Acme Inc" });
+    const cloud = blob({ appsRemoved: [row("k3", "a3", 9), row("k1", "a1", 1, { codeLeft: true })] });
+    for (const got of both(base, mac, cloud)) {
+      assert.deepEqual(wsOf(got).appsRemoved.map((r) => r.key), ["k3", "k2", "k1"]);
+      assert.equal(wsOf(got).appsRemoved[2].codeLeft, true, "the row changed on one side only: that side's");
+      assert.equal(wsOf(got).name, "Acme Inc", "the rest of the workspace merges as before");
+    }
+    const many = (from, n) => Array.from({ length: n }, (_, i) => row(`${from}${i}`, `x${from}${i}`, from === "m" ? i * 2 : i * 2 + 1));
+    const got = M.merge3(blob({}), blob({ appsRemoved: many("m", 7) }), blob({ appsRemoved: many("t", 7) }));
+    assert.equal(wsOf(got).appsRemoved.length, 10);
+    assert.deepEqual(wsOf(got).appsRemoved.map((r) => r.at), [13, 12, 11, 10, 9, 8, 7, 6, 5, 4]);
+  });
+
+  check("a removal beats a change to the app on the other side: Bops Cloud dropped it, the Mac changed it meanwhile, and it stays gone (what members see of it and its Preview passwords too)", () => {
+    const base = blob({ hostedApps: { shop: shop(), blog: shop({ computerId: "c2" }) }, previewPasswords: { "shop/shop": { url: "u", password: "p", at: 1 }, "blog/blog": { url: "u", password: "p", at: 1 } } });
+    // The Mac redeployed shop (its record changed), and read what members see of it.
+    const mac = blob({ hostedApps: { shop: shop({ projectId: "p9" }), blog: shop({ computerId: "c2" }) }, appsForMembers: { at: 2, apps: { shop: { head: null, sites: [], commits: [], deploys: [] } } }, previewPasswords: base.workspaces[0].previewPasswords });
+    // Bops Cloud: shop's computer took it off the web; its record, passwords and act row gone, a removal in its place.
+    const cloud = blob({ hostedApps: { blog: shop({ computerId: "c2" }) }, previewPasswords: { "blog/blog": { url: "u", password: "p", at: 1 } }, appsRemoved: [row("k1", "shop", 3)] });
+    for (const got of both(base, mac, cloud)) {
+      const w = wsOf(got);
+      assert.deepEqual(Object.keys(w.hostedApps), ["blog"], "shop stays removed");
+      assert.deepEqual(Object.keys(w.appsForMembers?.apps ?? {}), [], "and what members see of it");
+      assert.deepEqual(Object.keys(w.previewPasswords), ["blog/blog"]);
+      assert.deepEqual(w.appsRemoved.map((r) => r.key), ["k1"]);
+    }
+    // A removal that didn't go never drops one.
+    const failed = blob({ hostedApps: { shop: shop(), blog: shop({ computerId: "c2" }) }, appsRemoved: [row("k1", "shop", 3, { ok: false })] });
+    assert.ok(wsOf(M.merge3(base, mac, failed)).hostedApps.shop, "ok: false keeps it");
+  });
+
+  check("an app of the same name made after both sides saw the removal is a new app, and stays", () => {
+    const seen = { appsRemoved: [row("k1", "shop", 3)] };
+    const base = blob({ ...seen, hostedApps: {} });
+    const mac = blob({ ...seen, hostedApps: { shop: shop({ computerId: "c5" }) } });
+    const cloud = blob({ ...seen, hostedApps: {}, name: "Acme Inc" });
+    for (const got of both(base, mac, cloud)) assert.equal(wsOf(got).hostedApps.shop?.computerId, "c5");
+    // Both sides have the row, even with no base (a Mac's first merge, its own copy whole): seen by both, so never a drop.
+    assert.equal(wsOf(M.merge3(null, mac, cloud)).hostedApps.shop?.computerId, "c5");
   });
 }
 

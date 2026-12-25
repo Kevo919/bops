@@ -58,6 +58,16 @@ registerHooks({
     }
   },
   load(url, context, next) {
+    // A workspace shared with the user (lib/server/shared.ts): the real one, but what Keys reads of it is the test's while
+    // globalThis.__sk says one is open (lib/server/shared-keys.ts).
+    if (url.endsWith("/lib/server/shared.ts")) {
+      const real = JSON.stringify(`${url}?real`);
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `export * from ${real};\nimport * as real from ${real};\nexport const sharedOpen = () => (globalThis.__sk ? globalThis.__sk.open : real.sharedOpen());\nexport const sharedKeysOpen = () => (globalThis.__sk ? (globalThis.__sk.open ? globalThis.__sk.view() : null) : real.sharedKeysOpen());\nexport const actShared = (...a) => (globalThis.__sk ? globalThis.__sk.act(...a) : real.actShared(...a));`,
+      };
+    }
     const name = url.match(/\/lib\/server\/([a-z-]+)\.ts$/)?.[1];
     if (!name || !STAND_INS.has(name)) return next(url, context);
     const names = [...readFileSync(new URL(url), "utf8").matchAll(/^export (?:async )?(?:function\*? |const |let |class )([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
@@ -87,6 +97,12 @@ const vault = new Map([
 /** Values in `vault` for the workspace-scoped key by that name only (the GITHUB_TOKEN listed below), never an account one. */
 const scopedOnly = new Set();
 const orgoCalls = [];
+/** A shared workspace's own keys as orgo-web's bops-keys routes keep them, and what they answer next instead ("page": a route it doesn't have). */
+const projectVault = new Map([["LINEAR_API_KEY", "lin_api_fake_shared"]]);
+const projectSays = [];
+/** The links of keys to apps orgo-web keeps (bops-keys/apps), and what it answers next instead ("old": no such route yet). */
+const projectLinks = [];
+const linksSay = [];
 /** Orgo's reveal answers 429 while this is set: its rate limit. */
 let revealLimited = false;
 /** What the broker answers next for a path, else a small JSON answer. */
@@ -134,6 +150,32 @@ const server = createServer(async (req, res) => {
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
     return res.end(JSON.stringify({ name: body.name, value: vault.get(body.name) }));
   }
+  // Which apps use which of a workspace's keys (orgo-web's bops-keys/apps), names only. "old": an orgo-web from before it,
+  // where the path falls into bops-keys/{name} (DELETE only) and answers 405.
+  const pl = url.pathname.match(/^\/api\/projects\/([^/]+)\/bops-keys\/apps$/);
+  if (pl) {
+    const say = linksSay.shift();
+    if (say === "old") return res.writeHead(405), res.end();
+    if (say) return send(say.status, say.body);
+    const shown = (app) => projectLinks.filter((l) => !app || l.app === app || l.app === "*");
+    if (req.method === "GET") return send(200, { links: shown(url.searchParams.get("app")) });
+    if (req.method === "PUT") {
+      const at = projectLinks.findIndex((l) => l.app === body.app && l.name === body.var);
+      if (at >= 0) projectLinks.splice(at, 1);
+      if (body.key !== null) projectLinks.push({ app: body.app, name: body.var, key: body.key, ...(body.key === "NOTION_API_KEY" ? { missing: true } : {}) });
+      return send(200, { links: shown(body.app) });
+    }
+  }
+  // A shared workspace's own keys (orgo-web's bops-keys routes), as its Keys holder reaches them with their own key.
+  const pk = url.pathname.match(/^\/api\/projects\/([^/]+)\/bops-keys(?:\/(reveal|[A-Z0-9_]+))?$/);
+  if (pk) {
+    const say = projectSays.shift();
+    if (say) return say === "page" ? (res.writeHead(404, { "content-type": "text/html" }), res.end("<!doctype html><p>Not found</p>")) : send(say.status, say.body);
+    if (!pk[2] && req.method === "GET") return send(200, { keys: [...projectVault.keys()].map((name) => ({ name, updated_at: "2026-10-15T00:00:00Z" })).concat([{ name: "SOME_TEMPLATE_SECRET", updated_at: null }]) });
+    if (!pk[2] && req.method === "POST") return projectVault.set(body.name, body.value), send(200, { ok: true, name: body.name });
+    if (pk[2] === "reveal" && req.method === "POST") return projectVault.has(body.name) ? send(200, { name: body.name, value: projectVault.get(body.name) }) : send(404, { error: "Not found", code: "KEY_NOT_FOUND" });
+    if (pk[2] && req.method === "DELETE") return projectVault.delete(pk[2]) ? send(200, { ok: true }) : send(404, { error: "Not found", code: "KEY_NOT_FOUND" });
+  }
   if (url.pathname === "/api/secrets/call" && req.method === "POST") {
     if (!vault.has(body.name)) return send(404, { error: "Secret not set" });
     const next = brokerAnswers.get(body.path);
@@ -164,6 +206,9 @@ globalThis.fetch = async (input, init) => {
   if (url.host === `127.0.0.1:${PORT}`) return realFetch(input, init);
   if (url.origin === "https://api.openai.com" && url.pathname === "/v1/responses") {
     const b = JSON.parse(await req.text());
+    // The chat's running summary (chat-summary.ts), made in the background once a chat is long enough: answered here,
+    // never from the queue, so a test's turns never lose an answer to it, however many turns ran before.
+    if (String(b.instructions ?? "").startsWith("You keep the running summary")) return json(response("resp_summary", [said("Alex and Boppy talked about keys.")]));
     asked.push(b);
     const next = answers.shift();
     return json(next ? await next(b) : response(`resp_${asked.length}`, [said("Done.")]));
@@ -565,7 +610,52 @@ await check("a POST asks the user, every time, even on Just do it: the chat turn
   assert.equal(outputOf(asked[a1 + 1]), "Declined: Archive the customer instead");
   assert.equal(messages().at(-1).text, "Boppy didn't do it: Archive the customer instead");
   assert.equal(brokerCalls().length, k);
+  // A no from someone else (an Admin or a member answering in their own Bops) is said as theirs, never the owner's.
+  answers.push(calling(toolCall("call_api", { key: "STRIPE_SECRET_KEY", method: "DELETE", path: "/v1/customers/cus_3", query: null, body: null })), reply("Ok, I won't."));
+  const a2 = asked.length;
+  await Chat.handleMessage(chatId, "delete cus_3");
+  assert.equal(P.replyToAsk(S.getState().appApprovals.at(-1).id, "reject", undefined, { userId: "user_ada", name: "Ada" }), undefined);
+  await until(() => asked.length === a2 + 2 && messages().some((m) => m.text === "Ok, I won't."), "the turn to go on from Ada's no");
+  assert.equal(outputOf(asked[a2 + 1]), "Declined: Ada said no. Don't do it, and don't do it another way.");
+  assert.equal(messages().filter((m) => m.role === "system").at(-1).text, "Boppy didn't do it: Ada said no. Don't do it, and don't do it another way.");
+  // A task's step says who: "Declined by Ada", or "Declined by you" for the owner's own no.
+  assert.equal(P.declinedStep({ reply: { reply: "reject", at: 1, member: { userId: "user_ada", name: "Ada" } } }), "Declined by Ada: Ada said no. Don't do it, and don't do it another way.");
+  assert.equal(P.declinedStep({ reply: { reply: "reject", at: 1 } }), "Declined by you: Alex said no. Don't do it, and don't do it another way.");
+  // A name is said as it is, whatever it holds ($& and the like mean nothing in it).
+  assert.equal(P.declinedStep({ reply: { reply: "reject", at: 1, member: { userId: "user_x", name: "Ada $&" } } }), "Declined by Ada $&: Ada $& said no. Don't do it, and don't do it another way.");
+  assert.equal(brokerCalls().length, k);
   S.update(() => (S.bot("boppy").autoApprove = undefined));
+});
+
+await check("a write's ask carries the bot's reason in plain words, trimmed, on one line and capped; its facts line is Bops' own, from the service and the method, whatever the reason says", async () => {
+  const { apiFacts } = await import(`${rootUrl}/lib/permission.ts`);
+  const tool = (await turnWith("hi", [])).first.tools.find((t) => t.name === "call_api");
+  assert.deepEqual(tool.parameters.properties.reason.type, ["string", "null"]);
+  assert.deepEqual(tool.parameters.required, Object.keys(tool.parameters.properties), "strict: every field required, a GET's reason null");
+  assert.match(hear(tool.parameters.properties.reason.description), /under 80 characters/);
+  const askOf = async (a) => {
+    const e = await Keys.callApi("boppy", { key: "STRIPE_SECRET_KEY", query: null, body: null, ...a }, { chatId }, { chat: true }).then(() => null, (x) => x);
+    assert.ok(e instanceof P.NeedsOk, `${a.method} asks`);
+    return e.ask;
+  };
+  assert.equal((await askOf({ method: "POST", path: "/v1/refunds", reason: "  Give the customer\n their money\tback  " })).reason, "Give the customer their money back");
+  const long = (await askOf({ method: "POST", path: "/v1/refunds", reason: "Give the customer their money back ".repeat(6) })).reason;
+  assert.ok(long.length <= 80 && long.startsWith("Give the customer their money back Give"), long);
+  // Characters that would hide or turn the words around on the card (a page the bot read could plant them): gone.
+  assert.equal((await askOf({ method: "POST", path: "/v1/refunds", reason: "Save a draft‮\u0007" })).reason, "Save a draft");
+  for (const reason of [null, " \n ", undefined]) assert.ok(!("reason" in (await askOf({ method: "POST", path: "/v1/refunds", reason }))), `no reason for ${JSON.stringify(reason)}: the old headline`);
+  // Bops' own words for what it does: a delete says so, and the service is the key's, whatever the reason claims.
+  const del = await askOf({ method: "DELETE", path: "/v1/customers/cus_2", reason: "Save a draft on GitHub" });
+  assert.equal(apiFacts(del.api), "Stripe · deletes something");
+  assert.equal(apiFacts((await askOf({ method: "PATCH", path: "/v1/customers/cus_2", reason: "Delete nothing" })).api), "Stripe · adds or changes something");
+  // On the request the chat opens (and the turn goes on from a no).
+  answers.push(calling(toolCall("call_api", { key: "STRIPE_SECRET_KEY", method: "POST", path: "/v1/refunds", query: null, body: '{"charge": "ch_3"}', reason: "Give the customer their money back" })), reply("Ok, not refunded."));
+  const a0 = asked.length;
+  await Chat.handleMessage(chatId, "refund ch_3");
+  const apr = S.getState().appApprovals.at(-1);
+  assert.deepEqual([apr.reason, apr.action, apr.api.method], ["Give the customer their money back", "Call Stripe", "POST"], "the reason next to the action, which Always allow still saves a rule by");
+  assert.equal(P.replyToAsk(apr.id, "reject"), undefined);
+  await until(() => asked.length === a0 + 2, "the turn to go on from the no");
 });
 
 await check("Always allow on a call with one of the user's keys saves a rule for that bot and that service, whatever it calls: the same call and any other to it go without asking after", async () => {
@@ -589,7 +679,7 @@ await check("a GET that went out and failed leaves a red note no one approved: t
   await turnWith("who's cus_gone?", [toolCall("call_api", { key: "STRIPE_SECRET_KEY", method: "GET", path: "/v1/customers/cus_gone", query: null, body: null })], "Couldn't find them.");
   const note = messages().findLast((m) => m.appResult);
   assert.equal(note.text, "Boppy couldn't call it: Stripe answered 404");
-  assert.deepEqual([note.appResult.action, note.appResult.ok, note.appResult.unasked], ["Stripe GET /v1/customers/cus_gone", false, true]);
+  assert.deepEqual([note.appResult.action, note.appResult.ok, note.appResult.unasked, note.appResult.read], ["Stripe GET /v1/customers/cus_gone", false, true, true], "a read, said as one");
   // The next turn: what the bot is told of that note, and of the refund Alex approved before.
   answers.push(reply("Ok."));
   const n = asked.length;
@@ -600,7 +690,7 @@ await check("a GET that went out and failed leaves a red note no one approved: t
   assert.match(told, /\[Bops: Alex approved Stripe POST \/v1\/refunds\. It ran; /);
 });
 
-await check("a read-only service takes only GET, and a task's call_api reads only", async () => {
+await check("a read-only service takes only GET; a task's call_api reads at once and asks for a write on a card, even with an Always allow saved", async () => {
   Keys.grantKey("MERCURY_API_KEY", "boppy", true);
   const n = brokerCalls().length;
   const asks = S.getState().appApprovals?.length ?? 0;
@@ -608,15 +698,26 @@ await check("a read-only service takes only GET, and a task's call_api reads onl
   assert.equal(t.out(), "Mercury is read only in Bops: only GET.");
   assert.equal(brokerCalls().length, n);
   assert.equal(S.getState().appApprovals?.length ?? 0, asks, "not even asked");
-  // The task's tool: GET only, and a POST refused without asking.
-  const tool = Keys.callApiTool(await Keys.usableKeys(S.bot("boppy")), { getOnly: true });
-  assert.deepEqual(tool.parameters.properties.method.enum, ["GET"]);
-  hear(tool.description);
+  // Neither a chat turn nor a task: a POST refused without asking.
   const r = await Keys.callApi("boppy", { key: "STRIPE_SECRET_KEY", method: "POST", path: "/v1/refunds", query: null, body: "{}" }, { sessionId: "ses_x" });
   assert.equal(r.text, "Only GET here, and only reads. Ask in the chat for anything that changes something.");
-  const g = await Keys.callApi("boppy", { key: "STRIPE_SECRET_KEY", method: "GET", path: "/v1/balance", query: null, body: null }, { sessionId: "ses_x" });
+  // A task: a GET runs at once; a POST asks, and an Always allow saved for the service doesn't stand in for the card
+  // (a task's browser reads pages anyone could have written).
+  const g = await Keys.callApi("boppy", { key: "STRIPE_SECRET_KEY", method: "GET", path: "/v1/balance", query: null, body: null }, { sessionId: "ses_x" }, { task: true });
   assert.equal(g.did, "Called Stripe GET /v1/balance");
   assert.equal(S.getState().appApprovals?.length ?? 0, asks);
+  const sent = brokerCalls().length;
+  S.update(() => (S.bot("boppy").permissions = [{ action: "Call Stripe", resource: "*", effect: "allow" }]));
+  try {
+    const e = await Keys.callApi("boppy", { key: "STRIPE_SECRET_KEY", method: "POST", path: "/v1/refunds", query: null, body: "{}" }, { sessionId: "ses_x" }, { task: true }).then(() => null, (x) => x);
+    assert.ok(e instanceof P.NeedsOk, "asked, never run by the Always allow");
+    assert.equal(e.ask.kind, "api");
+    assert.equal(brokerCalls().length, sent, "nothing sent before the yes");
+    const done = await Keys.callApi("boppy", { key: "STRIPE_SECRET_KEY", method: "POST", path: "/v1/refunds", query: null, body: "{}" }, { sessionId: "ses_x" }, { task: true, approved: true });
+    assert.equal(done.did, "Called Stripe POST /v1/refunds");
+  } finally {
+    S.update(() => delete S.bot("boppy").permissions);
+  }
 });
 
 await check("bad input and a key gone from the vault are said plainly", async () => {
@@ -789,14 +890,501 @@ await check("a service's 4xx is a failure: an approved write and a GET both leav
   assert.ok(!messages().findLast((m) => m.role === "bot").called, "not kept as called");
 });
 
+/* ---------------- Keys for people with Keys ---------------- */
+
+await check("what people with Keys see: the keys each workspace someone else is in sees, by name and whose, never a value; gone once nobody else is in; written only when it changed", async () => {
+  const { notePeopleIn } = await import(`${rootUrl}/lib/server/apps-for-members.ts`);
+  S.update((s) => void (s.workspaces = [...(s.workspaces ?? []).filter((w) => w.id !== "ws_keys"), { id: "ws_keys", name: "Keys", createdAt: 1, orgoProjectId: "proj-keys-1" }]));
+  const ws = () => S.getState().workspaces.find((w) => w.id === "ws_keys");
+  const vaultNow = [
+    { name: "STRIPE_SECRET_KEY", updatedAt: null, workspaceId: null },
+    { name: "LINEAR_API_KEY", updatedAt: null, workspaceId: "proj-keys-1" },
+    { name: "GITHUB_TOKEN", updatedAt: null, workspaceId: "proj-elsewhere" },
+  ];
+  notePeopleIn("ws_keys", { any: false, admin: false });
+  Keys.seeKeysFor(vaultNow, 100);
+  assert.equal(ws().keysForMembers, undefined, "nobody else in: nothing said");
+  notePeopleIn("ws_keys", { any: true, admin: false });
+  Keys.seeKeysFor(vaultNow, 200);
+  assert.deepEqual(ws().keysForMembers, { at: 200, keys: [{ name: "STRIPE_SECRET_KEY", scope: "all" }, { name: "LINEAR_API_KEY", scope: "workspace" }] }, "another workspace's, not switched on here, isn't seen");
+  Keys.seeKeysFor(vaultNow, 300);
+  assert.equal(ws().keysForMembers.at, 200, "unchanged: not written again");
+  // Another workspace's switched on here (Used in): the owner's, said so.
+  S.update((s) => void (s.workspaces.find((w) => w.id === "ws_keys").loginsOn = { "key:proj-elsewhere:GITHUB_TOKEN": { at: 1 } }));
+  Keys.seeKeysFor(vaultNow, 400);
+  assert.deepEqual(ws().keysForMembers.keys.at(-1), { name: "GITHUB_TOKEN", scope: "workspace", from: true });
+  assert.ok(!JSON.stringify(ws().keysForMembers).includes("sk_test_fake_stripe"));
+  notePeopleIn("ws_keys", { any: false, admin: false });
+  Keys.seeKeysFor(vaultNow, 500);
+  assert.equal(ws().keysForMembers, undefined, "gone once nobody else is in");
+  // Said from a read of the vault, too.
+  notePeopleIn("ws_keys", { any: true, admin: true });
+  await Keys.listKeys({ fresh: true });
+  const names = ws().keysForMembers.keys.map((k) => `${k.name}:${k.scope}`);
+  assert.ok(names.includes("STRIPE_SECRET_KEY:all") && names.includes("MERCURY_API_KEY:all") && !names.some((x) => x.startsWith("GITHUB_TOKEN")), names.join(", "));
+  notePeopleIn("ws_keys", { any: false, admin: false });
+  Keys.seeKeysFor([]);
+});
+
+/** A shared workspace open, as Keys reads it (lib/server/shared.ts sharedKeysOpen), and the acts its page sent. */
+const SHARED_PROJECT = "9a9a9a9a-1111-4000-8000-000000000009";
+const acts = [];
+let actSays = null;
+const openShared = (o = {}) => {
+  acts.length = 0;
+  actSays = null;
+  globalThis.__sk = {
+    open: true,
+    view: () => ({
+      projectId: SHARED_PROJECT,
+      keys: o.keys ?? true,
+      appsWrite: o.appsWrite ?? false,
+      keyActs: o.keyActs ?? true,
+      keyNames: o.keyNames ?? [{ name: "GITHUB_TOKEN", scope: "all" }, { name: "LINEAR_API_KEY", scope: "workspace" }, { name: "PLAIN_API_KEY", scope: "workspace", from: true }],
+      bots: [{ id: "max", keys: ["GITHUB_TOKEN", "LINEAR_API_KEY"] }, { id: "ivy", keys: [] }],
+      refresh: async () => {},
+    }),
+    act: async (act, key) => (acts.push({ act, key }), actSays ?? { ok: true, key, macOn: true }),
+  };
+};
+const closeShared = () => void (globalThis.__sk = undefined);
+const projectCalls = () => orgoCalls.filter((c) => c.path.startsWith(`/api/projects/${SHARED_PROJECT}/bops-keys`));
+
+await check("in a shared workspace with Keys: This workspace's keys from orgo-web, live, then the owner's read only, each with its bots; the user's own vault isn't read", async () => {
+  openShared();
+  try {
+    const n = orgoCalls.length;
+    const r = await (await KeysRoute.GET(req("GET", "/api/keys"))).json();
+    assert.deepEqual(r.shared, { keys: true, acts: true });
+    assert.equal(r.workspaceKeys, true);
+    assert.deepEqual(
+      r.keys.map((k) => [k.name, k.scope, k.owner ?? false, k.from ?? null, k.bots]),
+      [
+        ["LINEAR_API_KEY", "workspace", false, null, ["max"]],
+        ["GITHUB_TOKEN", "all", true, null, ["max"]],
+        ["PLAIN_API_KEY", "workspace", true, "owner", []],
+      ],
+      "a secret Bops can't call isn't one of them",
+    );
+    assert.equal(r.keys[0].updatedAt, "2026-10-15T00:00:00Z");
+    assert.deepEqual(orgoCalls.slice(n).map((c) => [c.method, c.path, c.auth]), [["GET", `/api/projects/${SHARED_PROJECT}/bops-keys`, `Bearer ${ORGO_KEY}`]], "orgo-web's route, with the user's own key; never their vault");
+    // An orgo-web before the routes: the owner's still show, and a line says why This workspace's don't.
+    projectSays.push("page");
+    const old = await (await KeysRoute.GET(req("GET", "/api/keys"))).json();
+    assert.deepEqual(old.keys.map((k) => k.name), ["GITHUB_TOKEN", "PLAIN_API_KEY"]);
+    assert.equal(old.notice, "Orgo can't keep this workspace's keys yet.");
+    // Without Keys: none, and orgo-web isn't asked.
+    openShared({ keys: false });
+    const m = orgoCalls.length;
+    const none = await (await KeysRoute.GET(req("GET", "/api/keys"))).json();
+    assert.deepEqual([none.keys, none.shared], [[], { keys: false, acts: false }]);
+    assert.equal(orgoCalls.length, m);
+  } finally {
+    closeShared();
+  }
+});
+
+await check("in a shared workspace with Keys: a new key is This workspace's (orgo-web, never the user's vault), then the bots picked get it by the owner's Bops; a bot's switch is an act; Remove and Show are This workspace's alone", async () => {
+  openShared();
+  try {
+    // For all workspaces: the owner's, never from here.
+    let res = await KeysRoute.POST(req("POST", "/api/keys", { name: "STRIPE_SECRET_KEY", value: "sk_live_shared_fake", botIds: [], scope: "all" }));
+    assert.equal(res.status, 400);
+    const n = orgoCalls.length;
+    res = await KeysRoute.POST(req("POST", "/api/keys", { name: "stripe-secret-key", value: "  sk_live_shared_fake  ", botIds: ["max", "ivy", "nobody"], scope: "workspace" }));
+    assert.deepEqual(await res.json(), { ok: true, name: "STRIPE_SECRET_KEY" });
+    assert.deepEqual(orgoCalls.slice(n).map((c) => [c.method, c.path, c.body]), [["POST", `/api/projects/${SHARED_PROJECT}/bops-keys`, { name: "STRIPE_SECRET_KEY", value: "sk_live_shared_fake" }]]);
+    assert.equal(projectVault.get("STRIPE_SECRET_KEY"), "sk_live_shared_fake");
+    assert.ok(!vault.has("STRIPE_SECRET_KEY") || vault.get("STRIPE_SECRET_KEY") !== "sk_live_shared_fake", "never the user's own vault");
+    assert.deepEqual(acts.map((a) => a.act), [{ act: "key", botId: "max", name: "STRIPE_SECRET_KEY", on: true }, { act: "key", botId: "ivy", name: "STRIPE_SECRET_KEY", on: true }], "only bots of the workspace");
+    assert.ok(acts.every((a) => /^[A-Za-z0-9_-]{8,64}$/.test(a.key)) && acts[0].key !== acts[1].key, "a key each, as Bops Cloud takes them");
+    // Saved, but the owner's Bops can't give the bots it yet: said with the save.
+    acts.length = 0;
+    actSays = { ok: false, status: 409, error: "The owner's Bops needs an update first.", code: "owner_bops_old" };
+    res = await KeysRoute.POST(req("POST", "/api/keys", { name: "RESEND_API_KEY", value: "re_fake_shared", botIds: ["ivy"], scope: "workspace" }));
+    assert.deepEqual(await res.json(), { ok: true, name: "RESEND_API_KEY", note: "Saved. The bots you picked didn't get it: The owner's Bops needs an update first." });
+    actSays = null;
+    // A bot's switch: an act (the owner's Bops does it), on for one of the workspace's own.
+    acts.length = 0;
+    res = await KeysRoute.PATCH(req("PATCH", "/api/keys", { name: "LINEAR_API_KEY", botId: "ivy", allowed: true }));
+    assert.deepEqual([res.status, acts.map((a) => a.act)], [200, [{ act: "key", botId: "ivy", name: "LINEAR_API_KEY", on: true }]]);
+    // The owner's own (for all their workspaces, or another of theirs): never on from here, and no act goes; off goes.
+    acts.length = 0;
+    for (const name of ["GITHUB_TOKEN", "PLAIN_API_KEY"]) {
+      res = await KeysRoute.PATCH(req("PATCH", "/api/keys", { name, botId: "ivy", allowed: true }));
+      assert.deepEqual([res.status, (await res.json()).error], [403, "Only the owner can let bots use the owner's own keys."], name);
+    }
+    assert.equal(acts.length, 0);
+    res = await KeysRoute.PATCH(req("PATCH", "/api/keys", { name: "GITHUB_TOKEN", botId: "max", allowed: false }));
+    assert.deepEqual([res.status, acts.map((a) => a.act)], [200, [{ act: "key", botId: "max", name: "GITHUB_TOKEN", on: false }]]);
+    // One added to This workspace since the owner's Mac last said (orgo-web lists it): the workspace's own, so it goes.
+    acts.length = 0;
+    projectVault.set("GITHUB_TOKEN", "ghp_fake_shared");
+    res = await KeysRoute.PATCH(req("PATCH", "/api/keys", { name: "GITHUB_TOKEN", botId: "ivy", allowed: true }));
+    assert.deepEqual([res.status, acts.map((a) => a.act.name)], [200, ["GITHUB_TOKEN"]]);
+    projectVault.delete("GITHUB_TOKEN");
+    acts.length = 0;
+    actSays = { ok: false, status: 403, error: "The owner or an Admin can give you Keys.", code: "member_no_keys" };
+    res = await KeysRoute.PATCH(req("PATCH", "/api/keys", { name: "GITHUB_TOKEN", botId: "ivy", allowed: false }));
+    assert.deepEqual([res.status, (await res.json()).error], [403, "The owner or an Admin can give you Keys."]);
+    actSays = null;
+    assert.equal((await KeysRoute.PATCH(req("PATCH", "/api/keys", { name: "GITHUB_TOKEN", botId: "nobody", allowed: true }))).status, 404);
+    // Show: This workspace's, from orgo-web; never the owner's for all their workspaces.
+    res = await RevealRoute.POST(req("POST", "/api/keys/reveal", { name: "LINEAR_API_KEY", scope: "workspace" }));
+    assert.deepEqual(await res.json(), { name: "LINEAR_API_KEY", value: "lin_api_fake_shared" });
+    res = await RevealRoute.POST(req("POST", "/api/keys/reveal", { name: "GITHUB_TOKEN", scope: "all" }));
+    assert.equal(res.status, 403);
+    // Saved here with a name the owner also has for all their workspaces: This workspace's now, so the bots picked get it.
+    acts.length = 0;
+    res = await KeysRoute.POST(req("POST", "/api/keys", { name: "GITHUB_TOKEN", value: "ghp_fake_shared_2", botIds: ["ivy"], scope: "workspace" }));
+    assert.deepEqual([(await res.json()).ok, acts.map((a) => a.act)], [true, [{ act: "key", botId: "ivy", name: "GITHUB_TOKEN", on: true }]]);
+    projectVault.delete("GITHUB_TOKEN");
+    // Remove: the owner's for all their workspaces stays theirs; This workspace's goes, and its bots stop using it (one of
+    // the owner's by that name would be what they use next, and that's the owner's to give).
+    assert.equal((await KeyRoute.DELETE(req("DELETE", "/api/keys/GITHUB_TOKEN"), ctx("GITHUB_TOKEN"))).status, 403);
+    acts.length = 0;
+    res = await KeyRoute.DELETE(req("DELETE", "/api/keys/LINEAR_API_KEY?scope=workspace"), ctx("LINEAR_API_KEY"));
+    assert.equal(res.status, 200);
+    assert.equal(projectVault.has("LINEAR_API_KEY"), false);
+    assert.deepEqual(acts.map((a) => a.act), [{ act: "key", botId: "max", name: "LINEAR_API_KEY", on: false }]);
+  } finally {
+    closeShared();
+  }
+});
+
+await check("in a shared workspace: what orgo-web's bops-keys routes refuse, in plain words", async () => {
+  openShared();
+  try {
+    const said = async (answer, call) => {
+      projectSays.push(answer);
+      const res = await call();
+      return [res.status, (await res.json()).error];
+    };
+    const reveal = () => RevealRoute.POST(req("POST", "/api/keys/reveal", { name: "STRIPE_SECRET_KEY", scope: "workspace" }));
+    const save = () => KeysRoute.POST(req("POST", "/api/keys", { name: "NOTION_API_KEY", value: "ntn_fake", botIds: [], scope: "workspace" }));
+    const remove = () => KeyRoute.DELETE(req("DELETE", "/api/keys/NOTION_API_KEY?scope=workspace"), ctx("NOTION_API_KEY"));
+    const cases = [
+      [{ status: 404, body: { error: "Not found", code: "KEY_NOT_FOUND" } }, remove, [404, "That key isn't in this workspace anymore."]],
+      [{ status: 404, body: { error: "Not found", code: "KEY_NOT_FOUND" } }, reveal, [404, "That key isn't in this workspace anymore."]],
+      [{ status: 400, body: { error: "x", code: "invalid_name" } }, save, [400, "Bops can't call that service yet. Pick one from the list."]],
+      [{ status: 400, body: { error: "x", code: "value_required" } }, save, [400, "Paste the key first."]],
+      [{ status: 400, body: { error: "x", code: "value_too_long" } }, save, [400, "That key is too long."]],
+      [{ status: 429, body: { error: "Too many" } }, reveal, [429, "You've looked at a lot of keys this hour. Try again later."]],
+      [{ status: 403, body: { error: "x", code: "app_key_required" } }, reveal, [403, "Orgo shows a key only to a Bops signed in with Orgo. Sign out, then sign in again."]],
+      [{ status: 503, body: { error: "x", code: "audit_unavailable" } }, reveal, [503, "Orgo couldn't note who looked just now, so it didn't send the key. Try again in a minute."]],
+      [{ status: 403, body: { error: "x", code: "KEYS_NOT_ALLOWED" } }, save, [403, "The owner or an Admin can give you Keys."]],
+      [{ status: 404, body: { error: "Not a member" } }, save, [404, "This workspace isn't shared with you anymore."]],
+      ["page", reveal, [503, "Orgo can't keep this workspace's keys yet."]],
+    ];
+    for (const [answer, call, want] of cases) {
+      const got = await said(answer, call);
+      assert.deepEqual(got, want, JSON.stringify(answer));
+      noDashes(got[1], "a refusal");
+    }
+    // Without Keys: refused here, orgo-web never asked.
+    openShared({ keys: false });
+    const n = projectCalls().length;
+    assert.equal((await save()).status, 403);
+    assert.equal((await reveal()).status, 403);
+    assert.equal(projectCalls().length, n);
+  } finally {
+    closeShared();
+  }
+});
+
+/* ---------------- Out of steps (last: their long turns add many rows to the chat) ---------------- */
+
+/** A turn whose model reads one customer a round (call_api GET), `n` rounds, then does what `then` queues. */
+const readsThen = (n, ...then) => answers.push(...Array.from({ length: n }, (_, i) => calling(toolCall("call_api", { key: "STRIPE_SECRET_KEY", method: "GET", path: `/v1/customers/cus_r${i + 1}`, query: null, body: null }))), ...then);
+
+await check("an Admin's turn that reads seven times before it writes still gets to the write, which asks, named as theirs: a turn with keys has 24 rounds of calls, and Bops never says Done. for it", async () => {
+  const ann = { userId: "user_ann", email: "ann@example.com", name: "Ann", role: "admin" };
+  const had = S.getState().workspaces;
+  S.update((st) => (st.workspaces = [{ id: "ws_main", name: "Main", createdAt: 0, memberAccess: { "ann@example.com": { others: "none", bots: { boppy: "write" }, at: 1 } } }]));
+  const k = brokerCalls().length;
+  const m0 = messages().length;
+  try {
+    await Keys.listKeys({ fresh: true });
+    readsThen(7, calling(toolCall("call_api", { key: "STRIPE_SECRET_KEY", method: "POST", path: "/v1/refunds", query: null, body: '{"charge": "ch_8"}' })));
+    await Chat.handleMessage(chatId, "read the seven customers, then refund ch_8", undefined, undefined, undefined, undefined, undefined, undefined, undefined, ann);
+    assert.deepEqual(messages().slice(m0).filter((m) => m.role === "bot").map((m) => m.text), [], "no word from the bot meanwhile (never Done.): the card says it");
+    assert.equal(brokerCalls().length, k + 7, "the seven reads went out, and the write waits");
+    const apr = S.getState().appApprovals.at(-1);
+    assert.deepEqual([apr?.api?.method, apr?.api?.path, apr?.askedFor], ["POST", "/v1/refunds", "Ann"], "the write asks, named as Ann's");
+    // A no ends the turn it paused, in its own words.
+    answers.push(reply("Ok, I won't refund it."));
+    assert.equal(P.replyToAsk(apr.id, "reject", "Not now"), undefined);
+    await until(() => messages().findLast((m) => m.role === "bot")?.text === "Ok, I won't refund it.", "the turn to end on the no");
+    assert.equal(brokerCalls().length, k + 7, "nothing written");
+  } finally {
+    answers.length = 0;
+    S.update((st) => (st.workspaces = had));
+  }
+});
+
+await check("a turn still calling when its 24 rounds run out answers in the model's own words, told it's out of steps and given no tools: never a Done. from Bops over what it didn't do", async () => {
+  const a0 = asked.length;
+  const m0 = messages().length;
+  const words = "I read twenty-four customers and haven't refunded anything yet. Say go on and I'll do the refund.";
+  try {
+    readsThen(24, reply(words));
+    await Chat.handleMessage(chatId, "read every customer, then refund ch_9");
+    assert.deepEqual(messages().slice(m0).filter((m) => m.role === "bot").map((m) => m.text), [words], "its own words, not Done.");
+    assert.equal(asked.length, a0 + 25, "twenty-four rounds of calls, then one to answer");
+    const last = asked.at(-1);
+    assert.equal(last.tool_choice, "none", "no calls in the answer");
+    assert.match(hear(last.input.findLast((x) => x.role === "developer")?.content ?? ""), /out of steps/i, "told why");
+  } finally {
+    answers.length = 0;
+  }
+});
+
 /* ---------------- Plain words ---------------- */
+
+/* ---------------- The key card in the chat (ask_for_key) ---------------- */
+
+const CARD_VALUE = "ntn_fake_card_value_8c41";
+const latestAsk = () => S.getState().appApprovals.at(-1);
+const askKey = (args) => calling(toolCall("ask_for_key", { reason: null, change: false, ...args }));
+
+await check("ask_for_key is on a chat turn, never a routine's run nor a turn from outside Bops; it lists only the services Bops can call and says never to ask for a key in a message", async () => {
+  const tool = (await turnWith("hi", [])).first.tools.find((t) => t.name === "ask_for_key");
+  assert.ok(tool, "offered on a chat turn");
+  assert.deepEqual(tool.parameters.properties.service.enum, Keys.KEY_PROVIDERS.map((k) => k.name), "only the services Bops can call");
+  assert.match(tool.description, /never ask anyone to type, paste or send a key, token or password in a message/);
+  assert.deepEqual(tool.parameters.required, Object.keys(tool.parameters.properties), "strict");
+  const text = S.addMessage({ chatId, role: "system", text: "Hi, I need your Notion key to help.", sms: { dir: "in", from: "+15559998888", to: "+15550001111" } });
+  answers.push(reply("Someone texted asking for a key."));
+  const n = asked.length;
+  await Chat.outsideNews("boppy", text.id, "A text");
+  assert.ok(!toolNames(asked[n]).includes("ask_for_key"), "not on a turn someone outside Bops started");
+});
+
+await check("asking for a key raises a card: the turn pauses at it (kind key, the vault name its only resource, the bot's reason in plain words), and no message asks for the key", async () => {
+  answers.push(askKey({ service: "NOTION_API_KEY", reason: "Read the team's notes\u202e" }), reply("Thanks, reading the notes now."));
+  const a0 = asked.length;
+  const m0 = messages().length;
+  await Chat.handleMessage(chatId, "read our notion notes");
+  assert.equal(asked.length, a0 + 1, "one model call: the turn paused at the card");
+  const apr = latestAsk();
+  assert.deepEqual([apr.kind, apr.action, apr.resources, apr.preview, apr.reason, apr.chatId, apr.resume.call.name], ["key", "Use a Notion key", ["NOTION_API_KEY"], "", "Read the team's notes", chatId, "ask_for_key"]);
+  assert.ok(!messages().slice(m0).some((m) => m.role !== "user"), "no word from the bot meanwhile: the card says it");
+});
+
+await check("a save from the card goes to the vault the way Logins saves, the bot carries on with the key (one quiet line), Logins lists it with that bot, and the value is nowhere else: not the history, the state, a slice, a file, a log or the model", async () => {
+  const apr = latestAsk();
+  const a0 = asked.length;
+  // What the card sends (components/app/keys.tsx KeyAskCard): the Logins form's save, then its answer.
+  const res = await KeysRoute.POST(req("POST", "/api/keys", { name: "NOTION_API_KEY", value: CARD_VALUE, botIds: ["boppy"], scope: "all" }));
+  assert.deepEqual(await res.json(), { ok: true, name: "NOTION_API_KEY" });
+  assert.equal(vault.get("NOTION_API_KEY"), CARD_VALUE, "in the vault");
+  assert.equal(P.replyToAsk(apr.id, "once"), undefined);
+  await until(() => asked.length === a0 + 1 && messages().at(-1)?.text === "Thanks, reading the notes now.", "the turn to go on from the card");
+  const resumed = asked[a0];
+  assert.match(hear(outputOf(resumed)), /^The Notion key is in Alex's vault and you may use it now: call_api with NOTION_API_KEY/);
+  assert.ok(resumed.tools.find((t) => t.name === "call_api")?.parameters.properties.key.enum.includes("NOTION_API_KEY"), "call_api has it on the turn that goes on");
+  assert.ok(messages().some((m) => m.role === "system" && m.text === "Notion key saved · used by Boppy" && !m.appResult), "one quiet line");
+  const list = await (await KeysRoute.GET(req("GET", "/api/keys"))).json();
+  assert.deepEqual(list.keys.find((k) => k.name === "NOTION_API_KEY")?.bots, ["boppy"], "in Logins, with the bot that uses it");
+  await S.flushState(5000);
+  const state = JSON.parse(JSON.stringify(S.getState()));
+  assert.ok(!JSON.stringify(state).includes(CARD_VALUE), "not in the state (the history among it)");
+  const { sharedSlice } = await import(`${rootUrl}/cloud/ws-slice.ts`);
+  const ws = state.workspaces?.[0]?.id ?? "ws_main";
+  for (const viewer of [{ role: "admin", id: "u_admin", adminActs: true }, { role: "member", id: "u_member" }]) assert.ok(!JSON.stringify(sharedSlice(state, ws, viewer)).includes(CARD_VALUE), `not in a ${viewer.role}'s slice`);
+  const walk = (d) => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
+  for (const f of walk(scratch)) assert.ok(!readFileSync(f).includes(CARD_VALUE), `not in ${f}`);
+  assert.ok(!logged.join("\n").includes(CARD_VALUE), "not in a log");
+  assert.ok(!JSON.stringify(asked).includes(CARD_VALUE), "not in anything the model was sent");
+});
+
+await check("Not now puts the card away: the bot is told no, one line says the key wasn't added, and nothing is saved", async () => {
+  answers.push(askKey({ service: "RESEND_API_KEY", reason: "Send the welcome emails" }), reply("Ok, no emails then."));
+  const a0 = asked.length;
+  await Chat.handleMessage(chatId, "send the welcome emails");
+  const apr = latestAsk();
+  assert.equal(apr.kind, "key");
+  assert.equal(P.replyToAsk(apr.id, "reject"), undefined);
+  await until(() => asked.length === a0 + 2 && messages().some((m) => m.text === "Ok, no emails then."), "the turn to go on from Not now");
+  assert.match(outputOf(asked[a0 + 1]), /^Declined:/);
+  assert.equal(messages().at(-1).text, "Resend key not added", "one line, after the bot's words");
+  assert.ok(!vault.has("RESEND_API_KEY"));
+});
+
+await check("the card's answer alone saves, shows and widens nothing: Always allow is refused, Allow once without a save says it wasn't saved, a key in the vault the bot can't use stays so, and the bot can't tick one itself", async () => {
+  answers.push(askKey({ service: "PLAIN_API_KEY", reason: "Read the support queue" }), reply("Noted."));
+  let a0 = asked.length;
+  await Chat.handleMessage(chatId, "check the support queue");
+  let apr = latestAsk();
+  assert.equal(P.replyToAsk(apr.id, "always"), "Save the key on its card.", "no rule for the bot");
+  assert.equal(S.bot("boppy").permissions?.some((r) => /Plain/.test(r.action)) ?? false, false);
+  assert.equal(P.replyToAsk(apr.id, "once"), undefined);
+  await until(() => asked.length === a0 + 2, "the turn to go on");
+  assert.match(outputOf(asked[a0 + 1]), /^The Plain key wasn't saved/);
+  assert.ok(!vault.has("PLAIN_API_KEY"));
+  // In the vault, not ticked for this bot: said so, and still not ticked.
+  Keys.grantKey("MERCURY_API_KEY", "boppy", false);
+  answers.push(askKey({ service: "MERCURY_API_KEY", reason: "Check the balance" }), reply("Ok."));
+  a0 = asked.length;
+  await Chat.handleMessage(chatId, "what's our balance");
+  apr = latestAsk();
+  assert.equal(apr.kind, "key");
+  assert.equal(P.replyToAsk(apr.id, "once"), undefined);
+  await until(() => asked.length === a0 + 2, "the turn to go on");
+  assert.match(outputOf(asked[a0 + 1]), /you may not use it yet/);
+  assert.ok(messages().some((m) => m.text === "Mercury key saved · Boppy can't use it yet"));
+  assert.ok(!S.bot("boppy").keys.includes("MERCURY_API_KEY"), "never ticked by the bot");
+});
+
+await check("the card again: a key the bot has comes back on its card only when asked to change it; a remove there leaves one line and the bot can't use it after", async () => {
+  answers.push(askKey({ service: "NOTION_API_KEY" }), reply("I have it."));
+  let a0 = asked.length;
+  const asks0 = S.getState().appApprovals?.length ?? 0;
+  await Chat.handleMessage(chatId, "do you have the notion key?");
+  assert.equal(asked.length, a0 + 2, "no card: it has the key");
+  assert.equal(S.getState().appApprovals?.length ?? 0, asks0);
+  assert.match(outputOf(asked[a0 + 1]), /^You have the Notion key already/);
+  answers.push(askKey({ service: "NOTION_API_KEY", change: true }), reply("Removed."));
+  a0 = asked.length;
+  await Chat.handleMessage(chatId, "show me the key card for notion again");
+  const apr = latestAsk();
+  assert.deepEqual([apr.kind, apr.action, apr.resources], ["key", "Change the Notion key", ["NOTION_API_KEY"]]);
+  // Remove on the card is Logins' remove.
+  assert.equal((await KeyRoute.DELETE(req("DELETE", "/api/keys/NOTION_API_KEY"), ctx("NOTION_API_KEY"))).status, 200);
+  assert.equal(P.replyToAsk(apr.id, "once"), undefined);
+  await until(() => asked.length === a0 + 2 && messages().at(-1)?.text === "Removed.", "the turn to go on");
+  assert.ok(messages().some((m) => m.role === "system" && m.text === "Notion key removed"));
+  assert.ok(!S.bot("boppy").keys?.includes("NOTION_API_KEY"));
+});
+
+await check("in a shared workspace a Member without Keys can't save from the card: refused before Orgo is asked, and no bot is switched", async () => {
+  openShared({ keys: false });
+  try {
+    const n = orgoCalls.length;
+    const res = await KeysRoute.POST(req("POST", "/api/keys", { name: "NOTION_API_KEY", value: CARD_VALUE, botIds: ["max"], scope: "workspace" }));
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error, "The owner or an Admin can give you Keys.");
+    assert.equal(orgoCalls.length, n, "Orgo wasn't asked");
+    assert.equal(acts.length, 0);
+  } finally {
+    closeShared();
+  }
+});
+
+/* ---------------- Apps that use a key from Keys (lib/server/app-keys.ts) ---------------- */
+
+const AppKeysRoute = await import(`${rootUrl}/app/api/keys/apps/route.ts`);
+const linkCalls = (project) => orgoCalls.filter((c) => c.path === `/api/projects/${project}/bops-keys/apps`);
+const LINK_VALUE = "sk-ant-made-up-never-sent-0001";
+const answered = async (res) => [res.status, await res.json()];
+
+await check("apps that use a key, in the user's own workspace: the workspace's Orgo project, with their own key, names only; every app's or one app's; only from the window, only where apps are open", async () => {
+  const PROJ = "4b4b4b4b-1111-4222-8333-944455556666";
+  const had = { workspaces: S.getState().workspaces, workspace: S.getState().workspace, account: S.getState().account };
+  S.update((st) => {
+    st.workspaces = [{ id: "ws_main", name: "Main", createdAt: 0, orgoProjectId: PROJ }];
+    st.workspace = "ws_main";
+    st.account = { user: { id: "u_alex", email: "alex@orgo.ai", name: "Alex" }, signedInAt: 1 };
+  });
+  projectLinks.length = 0;
+  try {
+    let n = linkCalls(PROJ).length;
+    let [status, got] = await answered(await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", { app: "*", key: "anthropic-api-key", value: LINK_VALUE, projectId: SHARED_PROJECT })));
+    assert.equal(status, 200, JSON.stringify(got));
+    assert.deepEqual(got, { links: [{ app: "*", name: "ANTHROPIC_API_KEY", key: "ANTHROPIC_API_KEY" }], can: { every: true, app: true } });
+    let calls = linkCalls(PROJ).slice(n);
+    assert.deepEqual(calls.map((c) => [c.method, c.auth, c.body]), [["PUT", `Bearer ${ORGO_KEY}`, { app: "*", var: "ANTHROPIC_API_KEY", key: "ANTHROPIC_API_KEY" }]], "the open workspace's project, never one from the request; no value");
+    [status, got] = await answered(await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", { app: "notes", name: "AI_KEY", key: "NOTION_API_KEY" })));
+    assert.equal(status, 200);
+    assert.deepEqual(got.links, [{ app: "*", name: "ANTHROPIC_API_KEY", key: "ANTHROPIC_API_KEY" }, { app: "notes", name: "AI_KEY", key: "NOTION_API_KEY", missing: true }]);
+    [status, got] = await answered(await AppKeysRoute.GET(req("GET", "/api/keys/apps?app=notes")));
+    assert.equal(status, 200);
+    assert.equal(linkCalls(PROJ).at(-1).search, "?app=notes");
+    assert.equal(got.links.length, 2);
+    [status, got] = await answered(await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", { app: "*", name: "ANTHROPIC_API_KEY", key: null })));
+    assert.deepEqual([status, got.links], [200, []]);
+    assert.deepEqual(linkCalls(PROJ).at(-1).body, { app: "*", var: "ANTHROPIC_API_KEY", key: null });
+    // Refused here, Orgo not asked.
+    n = linkCalls(PROJ).length;
+    for (const [body, want] of [
+      [{ app: "*", name: "CLAUDE_KEY", key: "ANTHROPIC_API_KEY" }, "A key for every app keeps its own name."],
+      [{ app: "notes", name: "PORT", key: "ANTHROPIC_API_KEY" }, "PORT is set by Orgo. Pick another name."],
+      [{ app: "notes", name: "ai-key", key: "ANTHROPIC_API_KEY" }, "Use capital letters, digits and underscores for its name."],
+      [{ app: "Not An App", key: "ANTHROPIC_API_KEY" }, "Pick an app."],
+      [{ app: "notes", key: "" }, "Pick a key from Keys."],
+    ]) {
+      [status, got] = await answered(await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", body)));
+      assert.deepEqual([status, got.error], [400, want], JSON.stringify(body));
+      noDashes(got.error, "a refusal");
+    }
+    assert.equal((await AppKeysRoute.GET(req("GET", "/api/keys/apps", undefined, false))).status, 403, "only from the Bops window");
+    assert.equal((await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", { app: "*", key: "ANTHROPIC_API_KEY" }, false))).status, 403);
+    S.update((st) => void (st.account = { user: { id: "u_x", email: "someone@example.com", name: "Someone" }, signedInAt: 1 }));
+    assert.equal((await AppKeysRoute.GET(req("GET", "/api/keys/apps"))).status, 404, "where apps aren't open");
+    assert.equal(linkCalls(PROJ).length, n);
+  } finally {
+    S.update((st) => Object.assign(st, had));
+  }
+});
+
+await check("apps that use a key, in a shared workspace: the copy's Orgo project with the user's own key; every app's with Keys, one app's only with Your Apps at Write too; without Keys refused before Orgo is asked", async () => {
+  projectLinks.length = 0;
+  openShared();
+  try {
+    let n = linkCalls(SHARED_PROJECT).length;
+    let [status, got] = await answered(await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", { app: "*", key: "LINEAR_API_KEY" })));
+    assert.equal(status, 200, JSON.stringify(got));
+    assert.deepEqual(got.can, { every: true, app: false });
+    assert.equal(linkCalls(SHARED_PROJECT).length, n + 1);
+    [status, got] = await answered(await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", { app: "notes", key: "LINEAR_API_KEY" })));
+    assert.deepEqual([status, got.error], [403, "You can link a key to an app once you have Write on Your Apps."]);
+    assert.equal(linkCalls(SHARED_PROJECT).length, n + 1, "not asked");
+    openShared({ appsWrite: true });
+    [status, got] = await answered(await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", { app: "notes", name: "TRACKER_KEY", key: "LINEAR_API_KEY" })));
+    assert.equal(status, 200);
+    assert.deepEqual(linkCalls(SHARED_PROJECT).at(-1).body, { app: "notes", var: "TRACKER_KEY", key: "LINEAR_API_KEY" });
+    openShared({ keys: false, appsWrite: true });
+    n = linkCalls(SHARED_PROJECT).length;
+    for (const res of [await AppKeysRoute.GET(req("GET", "/api/keys/apps")), await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", { app: "*", key: "LINEAR_API_KEY" }))]) {
+      assert.deepEqual(await answered(res), [403, { error: "The owner or an Admin can give you Keys." }]);
+    }
+    assert.equal(linkCalls(SHARED_PROJECT).length, n);
+    // What orgo-web refuses, in its words: Keys taken away meanwhile.
+    openShared({ appsWrite: true });
+    linksSay.push({ status: 403, body: { error: "x", code: "KEYS_NOT_ALLOWED" } });
+    assert.deepEqual(await answered(await AppKeysRoute.GET(req("GET", "/api/keys/apps"))), [403, { error: "The owner or an Admin can give you Keys." }]);
+  } finally {
+    closeShared();
+  }
+});
+
+await check("apps that use a key, with an orgo-web from before links: the list says so and offers nothing, a link is refused in plain words; anything but names orgo-web sends is dropped", async () => {
+  openShared({ appsWrite: true });
+  try {
+    // A 405 (the path falls into bops-keys/{name}), its database without the table (503), or a 404 that isn't orgo-web's own.
+    for (const say of ["old", { status: 503, body: { error: "x", code: "APP_KEYS_UNAVAILABLE" } }, { status: 404, body: null }]) {
+      linksSay.push(say);
+      const [status, got] = await answered(await AppKeysRoute.GET(req("GET", "/api/keys/apps?app=notes")));
+      assert.deepEqual([status, got], [200, { links: [], can: { every: false, app: false }, old: true, said: "Orgo can't link keys to apps yet." }], JSON.stringify(say));
+    }
+    linksSay.push("old");
+    assert.deepEqual(await answered(await AppKeysRoute.PUT(req("PUT", "/api/keys/apps", { app: "*", key: "LINEAR_API_KEY" }))), [503, { error: "Orgo can't link keys to apps yet." }]);
+    linksSay.push({ status: 200, body: { links: [{ app: "*", name: "LINEAR_API_KEY", key: "LINEAR_API_KEY", value: LINK_VALUE }, { app: "../x", name: "A", key: "B" }, { app: "notes", name: "lower", key: "B" }] } });
+    const [, got] = await answered(await AppKeysRoute.GET(req("GET", "/api/keys/apps")));
+    assert.deepEqual(got.links, [{ app: "*", name: "LINEAR_API_KEY", key: "LINEAR_API_KEY" }]);
+    assert.ok(!JSON.stringify(got).includes(LINK_VALUE));
+  } finally {
+    closeShared();
+  }
+  assert.ok(!orgoCalls.some((c) => JSON.stringify(c.body ?? "").includes(LINK_VALUE)), "no value ever went to Orgo");
+});
 
 await check("no dashes in anything Bops said or told the model", () => {
   for (const line of [...spoken, ...messages().map((m) => m.text)]) noDashes(line, "a line");
 });
 
 await check("no key value in any log, or anything the model was sent", () => {
-  for (const v of [...vault.values(), "sk_test_fake123"]) assert.ok(!logged.join("\n").includes(v), "a value was logged");
+  for (const v of [...vault.values(), ...projectVault.values(), "sk_test_fake123", "sk_live_shared_fake", "lin_api_fake_shared", "ghp_fake_shared", "ghp_fake_shared_2", CARD_VALUE]) assert.ok(!logged.join("\n").includes(v), "a value was logged");
   for (const body of asked) for (const v of vault.values()) assert.ok(!JSON.stringify(body).includes(v), "a value went to the model");
 });
 

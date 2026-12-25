@@ -9,8 +9,8 @@
  * lib/member-access.ts), with those bots' chats and threads: watched with Read, and with Write chatted with,
  * set to work, answered and stopped too (lib/shared.ts, cloud/members.ts). Never the user's Vault keys or this
  * Mac's logins.
- * Bops keeps none of this itself: orgo-web holds the list, the invites and the plan's rules (Free
- * adds nobody, Pro 2 people, Max up to 5), and the app shows what it says. Nobody is added from an
+ * Bops keeps none of this itself: orgo-web holds the list, the invites and the plan's rules (how many
+ * people each plan includes: 5 on Free and Pro, 10 on Max, no limit for staff, for now), and the app shows what it says. Nobody is added from an
  * orgo-web that doesn't send its numbers (seats): one from before that rule holds no plan to it.
  *
  * The roles, said plainly in the sheet and the switcher: Owner (the account that owns the workspace: everything),
@@ -30,7 +30,11 @@ export type MemberRole = "viewer" | "admin";
  * Someone with access besides the user. `guest`: joined with a link made on orgo.ai, so no email.
  * `access`: what they may do with this workspace's bots in Bops (lib/member-access.ts; none when not set).
  */
-export type Person = { id: string; name: string; email?: string; role: MemberRole; guest: boolean; access: MemberAccess };
+/**
+ * `keys`: their Keys as orgo-web keeps it (OrgoMember.bopsKeys: an Admin's always on), none from an orgo-web that doesn't say.
+ * `coOwner`: an Admin the owner made the same as themself (CO_OWNER_WORDS, lib/member-access.ts isCoOwner).
+ */
+export type Person = { id: string; name: string; email?: string; role: MemberRole; guest: boolean; access: MemberAccess; keys?: boolean; coOwner?: true };
 
 /**
  * An invite still waiting. `expiresAt`: Unix ms, null from an orgo-web that doesn't say. `link`: the
@@ -41,7 +45,8 @@ export type Invite = { email: string; role: MemberRole; expiresAt: number | null
 /**
  * Where the plan stands on people: orgo-web's numbers, which it holds the workspace to (never the
  * app's guess). `limit`: people besides the user (null: no limit). `used`: people with access and
- * invites still waiting. `upgrade`: the plan with more room ("plan" from Free, "max" from Pro).
+ * invites still waiting. `upgrade`: the plan with more room ("plan" from Free, "max" from Pro), null
+ * when orgo-web offers none (Bops plans aren't sold now): then the sheet shows no upgrade button.
  */
 export type MemberSeats = {
   /** The Bops plan, or "usage": billed by use, the seats are the Orgo plan's. */
@@ -100,6 +105,13 @@ export type MembersInfo =
        * sheet reads only, saying `line`).
        */
       shared?: { me: string; can: boolean; line?: string };
+      /** Whether Bops Cloud carries Keys yet (cloud/protocol.ts CLOUD_CAPS "keys"): "not_yet" until it does, and the sheet says so. Unset: as "on". */
+      keysScope?: "on" | "not_yet";
+      /**
+       * orgo-web keeps "Same as owner" for an Admin, and the user is the owner, who alone turns it on or off: the sheet
+       * shows the switch. Unset: no switch (an orgo-web from before it, or an Admin's sheet of a workspace shared with them).
+       */
+      coOwners?: true;
     };
 
 /** Why a members call didn't do what was asked: a code the app acts on, and words to show. */
@@ -128,12 +140,12 @@ export const ROLE_NAMES: Record<MemberRole, string> = { viewer: "Member", admin:
 /** What each role means, under the invite form: an Admin's is the one warning. */
 export const ROLE_LINES: Record<MemberRole, string> = {
   viewer: "Sees and does only what you pick for them.",
-  admin: "Every bot, its computer and your apps, and adding people. Only you can delete this workspace.",
+  admin: "Everything you can do here, approving payments too. Only you can delete this workspace.",
 };
 /** The same, on an Admin's sheet of a workspace shared with them: the apps and the workspace are the owner's. */
 export const ROLE_LINES_SHARED: Record<MemberRole, string> = {
   viewer: "Sees and does only what's picked for them.",
-  admin: "Every bot, its computer and the apps, and adding people. Only the owner can delete this workspace.",
+  admin: "Everything the owner can do here, approving payments too. Only the owner can delete this workspace.",
 };
 
 /** The People sheet's words for an Admin (lib/server/members.ts, components/app/members.tsx). */
@@ -141,15 +153,33 @@ export const ADMIN_WORDS = {
   row: "Every bot, its computer and your apps",
   confirmTitle: (name: string) => `Make ${name} an Admin?`,
   confirmBody:
-    "They can use every bot and its computer as you can, bots made later too, change your apps, and add or remove people. Bots that answer on your Mac answer them too. Only you can delete this workspace or change its plan.",
+    "They can use every bot and its computer as you can, bots made later too, change your apps, approve payments with your money, delete messages, and add or remove people. Bots that answer on your Mac answer them too. Only you can delete this workspace or change its plan.",
   /** The same, in an Admin's sheet of a workspace shared with them (ADMIN_SHEET_WORDS). */
-  confirmBodyShared: "They can use every bot and its computer, bots made later too, change the apps, and add or remove people. Bots on the owner's Mac answer them too. Only the owner can delete this workspace or change its plan.",
+  confirmBodyShared: "They can use every bot and its computer, bots made later too, change the apps, approve payments with the owner's money, delete messages, and add or remove people. Bots on the owner's Mac answer them too. Only the owner can delete this workspace or change its plan.",
   confirm: "Make Admin",
   toMember: "Make Member",
   toMemberTip: "They keep only the bots you picked for them before.",
   toMemberTipShared: "They keep only the bots picked for them before.",
   older: "One of your Macs runs an older Bops. Until it updates, it goes by the bots you picked for them.",
   inviteRoleNotReady: "Orgo can't change a waiting invite yet. Resend it to change the role.",
+};
+
+/**
+ * "Same as owner" (lib/member-access.ts isCoOwner): the owner's switch on an Admin, on the owner's own sheet alone; on an
+ * Admin's sheet of a workspace shared with them, a plain word on the person's row. orgo-web keeps it (lib/server/orgo.ts
+ * MEMBER_CO_OWNER_ROUTE), and may take it only from the owner signed in on orgo.ai, which `session` says.
+ */
+export const CO_OWNER_WORDS = {
+  row: "Same as owner",
+  line: "Can do everything you can here, including spending, except delete or hand over the workspace.",
+  ownerOnly: "Only the owner can choose who is the same as owner.",
+  lowering: "They're the same as owner here, so only the owner can change that.",
+  needsAdmin: "Make them an Admin first.",
+  guest: "Someone who joined with a link can't be the same as owner.",
+  notReady: "Orgo can't keep this yet. Orgo needs an update first.",
+  session: "Orgo takes this only from you, signed in on orgo.ai. Open this workspace's people there to change it.",
+  unreachable: "Couldn't reach Orgo, so this stayed as it was. Try again.",
+  unchanged: "Orgo couldn't change this just now, so it stayed as it was. Try again in a minute.",
 };
 
 /**
@@ -210,7 +240,44 @@ export const COMPUTER_WORDS = {
   legend: "Use its computer lets them wake the bots' computers and run anything there as administrator. Turn it on only for people you trust with those computers.",
   needsWrite: "Give them Write on a bot first. Using its computer comes with Write.",
   onWithoutWrite: "They can't write to any bot now, so turn this off. Using its computer comes with Write.",
-  afterJoin: "You can turn on Use its computer once they've joined.",
+  afterJoin: "You can turn on Use its computer and Keys once they've joined.",
+};
+
+/**
+ * The access panel's words (components/app/members.tsx BotAccess): its groups, and the two bot rows that aren't one bot.
+ * No dashes: shown as they are.
+ */
+export const ACCESS_WORDS = {
+  bots: "Bots",
+  all: "All bots",
+  allTip: "Sets every bot here, and bots you make later.",
+  allMixed: "Not every bot is the same. Pick here to set them all to one level.",
+  later: "Bots you make later",
+  laterTip: "Where a bot you make later starts. The bots above keep their own.",
+  more: "Apps and computers",
+  moreNoApps: "Computers",
+};
+
+/**
+ * The People sheet's words for Keys (cloud/protocol.ts SharedWsSlice.keys): managing the workspace's own keys and which
+ * bots use a key. orgo-web keeps it per member; an Admin always has it, and the owner's own keys stay the owner's.
+ */
+export const KEYS_WORDS = {
+  row: "Keys",
+  offTip: "They can't see or change this workspace's keys.",
+  onTip: "They can add, replace, remove and copy this workspace's keys, and pick which bots use a key.",
+  legend: "Keys lets them add, replace, remove and copy this workspace's own keys, and pick which bots use any key here. Your keys for all your workspaces stay yours: they see only their names.",
+  legendShared: "Keys lets them add, replace, remove and copy this workspace's own keys, and pick which bots use any key here. The owner's keys for all their workspaces stay the owner's.",
+  admin: "An Admin always has Keys.",
+  summary: "Keys",
+  notReady: "Keys can't be given yet. Orgo needs an update first.",
+  unreachable: "Couldn't reach Orgo, so Keys stayed as it was. Try again.",
+  unchanged: "Orgo couldn't change Keys just now, so it stayed as it was. Try again in a minute.",
+  afterJoin: "You can give Keys once they've joined.",
+  guest: "Someone who joined with a link can't get Keys.",
+  bopsOnly: "Keys is only for Bops workspaces.",
+  owner: "The owner always has Keys.",
+  notYet: "They get Keys once Bops Cloud updates. Until then, nothing changes for them.",
 };
 
 export const ACCESS_TIPS: Record<AccessLevel, string> = {
@@ -243,6 +310,9 @@ export const WORDS = {
   orgoNotReadyShort: "Adding people isn't ready on Orgo yet.",
   upgradeRequired: "Your plan doesn't include adding people right now.",
   seatLimit: "Your plan has no room for more people right now.",
+  /** Beside Invited, when they can't be accepted now: the plan includes nobody, or more people than it includes. */
+  invitedNone: "Your plan doesn't include other people right now. Cancel invites or remove people.",
+  invitedOver: "You have more people than your plan includes. Cancel invites or remove people.",
   rateLimited: "That's a lot of invites for now. Try again in an hour.",
   self: "That's your own email.",
   badEmail: "Check the email address.",

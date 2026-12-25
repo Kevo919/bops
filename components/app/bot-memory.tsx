@@ -8,6 +8,7 @@ import { MemorySheet } from "./memory-sheet";
 import { ago, memberAnswers, post, quietNothing, StatusIcon, useSelfHosted } from "./ui";
 import { OpenSettings } from "./open-settings";
 import { you } from "@/lib/shared";
+import { plainTitle } from "@/lib/plain-words";
 
 type Fact = { id: string; text: string; private: boolean; at?: number; source?: string };
 type Data = { workspace: string; ws: string; own?: boolean; card: Fact[]; facts: Fact[]; error?: string; unreachable?: boolean; refused?: boolean; off?: boolean };
@@ -251,7 +252,7 @@ export function BotMemory({ state, bot: b, onOpenThread }: { state: AppState; bo
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-baseline gap-2">
-                          <span className="min-w-0 flex-1 truncate text-[14px] font-medium leading-5">{s.title}</span>
+                          <span className="min-w-0 flex-1 truncate text-[14px] font-medium leading-5">{plainTitle(s.title)}</span>
                           <span className="shrink-0 text-[12px] text-[color:var(--ht-9a9a98)]">{ago(s.endedAt ?? s.createdAt)}</span>
                         </span>
                         {s.answer && <span className="line-clamp-1 text-[13px] leading-[18px] text-[color:var(--ht-6b6b6b)]">{s.answer.replace(/\*\*|\[|\]\([^)]*\)/g, "")}</span>}
@@ -494,7 +495,7 @@ function ContactCard({ ws, lines, onChange }: { ws: string; lines: Fact[]; onCha
     <div className="flex flex-col rounded-[18px] px-5 py-1 shadow-[0_0_0_1px_var(--h-ececea)]">
       {groups.map(({ g, rows }) => (
         <div key={g} className="flex flex-col gap-2 border-b border-[color:var(--h-f0f0ee)] py-4 last:border-b-0">
-          <div className="text-[11.5px] font-medium uppercase tracking-[0.06em] text-[color:var(--ht-b0b0ad)]">{g}</div>
+          <div className="text-[12px] font-semibold text-[color:var(--ht-9a9a98)]">{g}</div>
           {rows.map(([label, items]) => (
             <div key={label} className="flex gap-4 text-[13.5px] leading-[21px]">
               {g !== "Notes" && <span className="w-[116px] shrink-0 truncate text-[color:var(--ht-9a9a98)]" title={label}>{label}</span>}

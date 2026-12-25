@@ -5,7 +5,8 @@ import { InProgress } from "./in-progress";
 import { useComputerWords } from "./computer-words";
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { dropCitations } from "@/lib/plain-words";
+import { dropCitations, plainText } from "@/lib/plain-words";
+import { apiCallOf, callsSaid, lastCalls } from "./keys";
 import { storedChatError } from "@/lib/chat-error";
 import { MAIN_WORKSPACE, waitingAsks, WORKSPACE_APPS_SINCE, workspaceOf, type AppState, type Chat, type Session, type Watch } from "@/lib/types";
 import { initialsOf, useSignOut } from "./account";
@@ -29,7 +30,7 @@ import { NoticeCard } from "./notice-popup";
 import { forgetWorkspaceHere } from "@/lib/workspace-local";
 import { ago, ChatAvatar, chatInWorkspace, chatName, currentWorkspace, NeedsYouDot, post, RoundButton, SideToggleIcon, useNow } from "./ui";
 import { ChartIcon } from "./team-chart";
-import { ownerWho, roleHere, roleLabel, saidBy, saidName, sharedBy, type SharedWorkspace } from "@/lib/shared";
+import { mayChange, ownerWho, roleHere, roleLabel, saidBy, saidName, sharedBy, type SharedWorkspace } from "@/lib/shared";
 import { APPS_NAME, appsLine, appsShown } from "@/lib/apps-access";
 import { botGroups, groupedList, siteLabel } from "@/lib/bot-groups";
 import { codersOf } from "@/lib/bot-mood";
@@ -154,6 +155,10 @@ export function Sidebar({
   // A bot's right-click menu (bot-menu.tsx): which bot, and where it was asked for.
   const [menu, setMenu] = useState<{ botId: string; x: number; y: number } | null>(null);
   const menuBot = menu ? state.bots.find((b) => b.id === menu.botId) : undefined;
+  // While the pointer or the keyboard's focus is in the list, the bots' threads hold where they are (sidebar-sections.tsx
+  // splitThreads). A click's focus doesn't hold: the pointer does while it's there, and once it's gone they settle.
+  const [pointerIn, setPointerIn] = useState(false);
+  const [focusIn, setFocusIn] = useState(false);
   /** A bot's chat opens its menu on right-click; a group's has none (the browser's own is kept off it too). */
   const openMenu = (c: Chat) => (e: React.MouseEvent) => {
     e.preventDefault();
@@ -184,7 +189,9 @@ export function Sidebar({
   // Each bot's threads, under its row (a quiet routine's run that found nothing for the user posted
   // nothing, so it isn't listed either). A search lists the ones that match, flat, under Threads.
   const byBot = threadsByBot(state);
-  const found = q ? threadsOf(state).filter((s) => s.title.toLowerCase().includes(q)).sort(threadOrder).slice(0, 6) : [];
+  // The threads Waiting for your OK: a request of theirs is unanswered (lib/types.ts waitsForOk), wherever they run.
+  const okWaits = new Set(waitingAsks(state).flatMap((a) => (a.threadId ? [a.threadId] : [])));
+  const found = q ? threadsOf(state).filter((s) => s.title.toLowerCase().includes(q)).sort(threadOrder(okWaits)).slice(0, 6) : [];
   const user = state.account?.user.id ?? "";
   // What waits on the user, under the bot it's from. Issues are read as Knowledge reads them (the same
   // copy as Favorites' Issues), while Knowledge is there. Neither the user's issues nor this Mac's setup
@@ -192,8 +199,6 @@ export function Sidebar({
   const { list: issues } = useIssues(ws, user, categoriesOpen(state) && !state.shared);
   useEffect(() => rememberShown((issues?.issues ?? []).map((i) => `issue:${i.id}`)), [issues]);
   const needs = needsByBot(state, issues?.issues ?? null, state.shared ? [] : setup);
-  // The threads Waiting for your OK: a request of theirs is unanswered (lib/types.ts waitsForOk), wherever they run.
-  const okWaits = new Set(waitingAsks(state).flatMap((a) => (a.threadId ? [a.threadId] : [])));
   const attention = attentionOf(state, needs);
   // Needs your attention opens every bot with something waiting (how many times it's been asked, and which bots).
   const [opened, setOpened] = useState<{ at: number; bots: Set<string> } | null>(null);
@@ -226,6 +231,7 @@ export function Sidebar({
         openAt={opened?.bots.has(b.id) ? opened.at : 0}
         selected={c.id === chatId}
         readOnly={!!state.shared}
+        still={pointerIn || focusIn}
         row={row}
         onOpenThread={onOpenThread}
         onOpenIssue={(i) => onOpenMemory({ category: "issues", focus: i.id })}
@@ -303,7 +309,13 @@ export function Sidebar({
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div
+        onPointerEnter={() => setPointerIn(true)}
+        onPointerLeave={() => setPointerIn(false)}
+        onFocus={(e) => setFocusIn(e.target.matches(":focus-visible"))}
+        onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocusIn(false)}
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+      >
         {/* What needs you and what you pinned: over everything, and gone while you search. */}
         {/* The owner's pages of widgets: Home, then theirs (widgets.tsx). */}
         {!q && onOpenPage && (
@@ -327,7 +339,7 @@ export function Sidebar({
                 group={g}
                 folded={folds.isFolded(g.key)}
                 onFold={(f) => folds.fold(g.key, f)}
-                onRename={!state.shared && g.computerId ? (name) => renameComputer(ws, g.computerId!, name) : undefined}
+                onRename={g.nameKey && mayChange(state, "workspace") ? (name) => renameComputer(ws, g.nameKey!, name) : undefined}
                 waiting={item.chats.some((c) => c.id !== chatId && (attention.bots.has(chatBot(c) ?? "") || unreadChat(state, c, false)))}
                 rows={item.chats.map(chatItem)}
                 selected={open && chatItem(open)}
@@ -774,18 +786,27 @@ function ChatRow({
   // A routine's post says which routine, as the chat does above it ("From a routine · …"): an alert on its
   // own ("someone@example.com requests…") read as if it were the bot's own address.
   const routine = last?.routine && (state.routines.find((r) => r.id === last.routine!.id)?.title ?? "Routine");
-  // A provider's no shows as the card does (task 95): its plain line, never its raw words or a key in them.
-  const said = last && last.role !== "user" ? (last.chatError?.text ?? storedChatError(last.text)?.text ?? last.text) : last?.text;
+  // A bot's words in plain text, as its bubble shows them (chat-view.tsx Rich); calls with a key the chat ends on, as
+  // their line says them (keys.tsx ApiCalls); a text, an email or a note as the chat shows it (TextCard, EmailCard,
+  // SystemNote: no markdown read), only without citation markers, as before.
+  const words = (m: NonNullable<typeof last>) => {
+    // A provider's no shows as the card does: its plain line, never its raw words or a key in them.
+    const no = m.role === "user" ? undefined : (m.chatError?.text ?? storedChatError(m.text)?.text);
+    if (no) return dropCitations(no);
+    if (m.role === "bot") return plainText(m.text);
+    const calls = apiCallOf(m) ? lastCalls(state.messages.filter((x) => x.chatId === c.id)) : [];
+    return calls.length ? callsSaid(calls) : dropCitations(m.text);
+  };
   const preview = typing
     ? "typing…"
     : last
       ? last.role === "user"
         ? `${saidName(last, state) ?? ownerWho(state.shared)}: ${last.text}`
         : routine
-          ? `${undash(routine)}: ${dropCitations(said ?? "")}`
+          ? `${undash(routine)}: ${words(last)}`
           : c.kind === "group" && last.botId
-          ? `${state.bots.find((b) => b.id === last.botId)?.name}: ${dropCitations(said ?? "")}`
-          : dropCitations(said ?? "")
+          ? `${state.bots.find((b) => b.id === last.botId)?.name}: ${words(last)}`
+          : words(last)
       : solo
         ? // A shared workspace's chats aren't the user's to start.
           state.shared
@@ -1164,8 +1185,8 @@ export function WorkspaceSwitcher({
             </div>
           )}
           <div className="mx-2 my-1 h-px bg-[color:var(--hb-ececea)]" />
-          {/* The open workspace's org chart, below the list so it never reads as a workspace of its own; never one shared with the user. */}
-          {onTeamChart && !state.shared && current && (
+          {/* The open workspace's org chart, below the list so it never reads as a workspace of its own; in one shared with the user, with its switch in Team (an Admin always). */}
+          {onTeamChart && mayChange(state, "chart", { soon: true }) && current && (
             <button
               type="button"
               data-team-chart-row

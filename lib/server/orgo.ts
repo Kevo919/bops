@@ -661,7 +661,12 @@ export async function findBopsWorkspace(key: string, { fresh = false, wsId }: { 
  * A member as orgo-web lists them (`joined_at`: when their membership began, from an orgo-web that sends it;
  * `bopsComputerUse`: their Use its computer, told to the owner alone, from an orgo-web that keeps it: MEMBER_COMPUTER_ROUTE).
  */
-export type OrgoMember = { id?: unknown; alt?: unknown; role?: unknown; email?: unknown; joined_at?: unknown; bopsComputerUse?: unknown };
+/**
+ * `bopsKeys`: their Keys (MEMBER_KEYS_ROUTE), told to the owner and Admins, from an orgo-web that keeps it. `coOwner`: true
+ * on an Admin the owner made the same as themself (MEMBER_CO_OWNER_ROUTE), told to whoever reads the list, a computer's own
+ * key too; left out for anyone else, and by an orgo-web from before it.
+ */
+export type OrgoMember = { id?: unknown; alt?: unknown; role?: unknown; email?: unknown; joined_at?: unknown; bopsComputerUse?: unknown; bopsKeys?: unknown; coOwner?: unknown };
 /** An invite as orgo-web lists it (the token only for the owner; the times from an orgo-web that sends them). */
 export type OrgoInvite = { email?: unknown; role?: unknown; status?: unknown; token?: unknown; created_at?: unknown; expires_at?: unknown; expired?: unknown };
 
@@ -675,6 +680,23 @@ export type OrgoInvite = { email?: unknown; role?: unknown; status?: unknown; to
  * and Bops Cloud reads the caller's from bops-role (cloud/protocol.ts WsAccess.computerUse).
  */
 export const MEMBER_COMPUTER_ROUTE = { method: "PATCH", path: "/api/workspaces/{projectId}/members", field: "bopsComputerUse" } as const;
+/**
+ * orgo-web's route that makes an Admin a co-owner of the workspace, or a plain Admin again ("Same as owner" in Team:
+ * member-access.ts isCoOwner): its members route, as for a role, on its own. PATCH {memberId, coOwner: boolean} answers
+ * {success, coOwner}; the true owner's alone (403 OWNER_ONLY for anyone else, a co-owner too). An orgo-web that takes it
+ * only from the owner signed in on orgo.ai answers the owner's key 403 SESSION_REQUIRED (lib/server/members.ts coOwnerInOrgo).
+ */
+export const MEMBER_CO_OWNER_ROUTE = { method: "PATCH", path: "/api/workspaces/{projectId}/members", field: "coOwner" } as const;
+
+/**
+ * orgo-web's route for a member's Keys (project_members.bops_keys: they manage the workspace's own keys and pick which
+ * bots use a key, cloud/protocol.ts SharedWsSlice.keys): its members route again, called by the owner's Mac with the
+ * owner's key, or an Admin's Bops with theirs. PATCH {memberId, bopsKeys: boolean} answers {success: true, bopsKeys} with
+ * the value now kept (an Admin's is always true); 503 KEYS_UNAVAILABLE on an orgo-web without its column; and, from an
+ * orgo-web before it, 400 (a role was required). GET gives the owner and Admins each member's (OrgoMember.bopsKeys), and
+ * Bops Cloud reads the caller's from bops-role (cloud/protocol.ts WsAccess.keys).
+ */
+export const MEMBER_KEYS_ROUTE = { method: "PATCH", path: "/api/workspaces/{projectId}/members", field: "bopsKeys" } as const;
 
 /**
  * Who has access to a workspace, and changes to that (orgo-web's member routes; /api/workspaces/{id}/…
@@ -707,6 +729,18 @@ export const orgoMembers = {
   /** Change someone's role. Orgo's words here: "member" (a Member) or "admin" (an Admin). */
   setRole: (key: string, workspace: string, memberId: string, role: "member" | "admin") =>
     callOrgo<Record<string, unknown>>(key, `/api/workspaces/${encodeURIComponent(workspace)}/members`, { method: "PATCH", body: { memberId, role } }),
+  /** Keys for a member, on or off (MEMBER_KEYS_ROUTE): orgo-web keeps it, and its bops-keys routes and Bops Cloud go by it. */
+  setKeys: (key: string, workspace: string, memberId: string, on: boolean) =>
+    callOrgo<Record<string, unknown>>(key, MEMBER_KEYS_ROUTE.path.replace("{projectId}", encodeURIComponent(workspace)), {
+      method: MEMBER_KEYS_ROUTE.method,
+      body: { memberId, [MEMBER_KEYS_ROUTE.field]: on },
+    }),
+  /** "Same as owner" for an Admin, on or off (MEMBER_CO_OWNER_ROUTE): orgo-web keeps it, and Bops Cloud and the owner's Bops go by it. */
+  setCoOwner: (key: string, workspace: string, memberId: string, on: boolean) =>
+    callOrgo<Record<string, unknown>>(key, MEMBER_CO_OWNER_ROUTE.path.replace("{projectId}", encodeURIComponent(workspace)), {
+      method: MEMBER_CO_OWNER_ROUTE.method,
+      body: { memberId, [MEMBER_CO_OWNER_ROUTE.field]: on },
+    }),
   /** Use its computer for a member, on or off (MEMBER_COMPUTER_ROUTE): orgo-web keeps it and goes by it. */
   setComputer: (key: string, workspace: string, memberId: string, use: boolean) =>
     callOrgo<Record<string, unknown>>(key, MEMBER_COMPUTER_ROUTE.path.replace("{projectId}", encodeURIComponent(workspace)), {
@@ -1233,6 +1267,11 @@ export type OrgoDeployProject = {
   health_path?: string;
   /** Its variables' names (never their values). */
   env_keys?: string[];
+  /**
+   * The variables it gets from Keys at each build (an orgo-web with bops-keys/apps: lib/server/app-keys.ts), names only:
+   * the app's own link or every app's, and `missing` when Keys has no such key now. An older orgo-web leaves it out.
+   */
+  env_from_keys?: { name: string; key: string; from: "app" | "workspace"; missing?: boolean }[];
   current?: OrgoDeployment | null;
   deployments?: OrgoDeployment[];
 };
@@ -1268,9 +1307,15 @@ async function hostingCall<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path:
  * its first deploy is live. Nothing here calls the computer: Orgo queues a deploy and builds it once the
  * computer runs.
  */
+/** How a deploy project builds and is checked, as orgo-web takes them when it's made or changed (empty: Orgo finds it). */
+export type DeploySettings = { install_cmd?: string; build_cmd?: string; start_cmd?: string; health_path?: string };
+
 export const deploys = {
-  /** The computer's deploy projects, each with its newest deploys. */
-  projects: (computerId: string) => hostingCall<{ projects?: OrgoDeployProject[] }>("GET", `/computers/${encodeURIComponent(computerId)}/deploy-projects`),
+  /**
+   * The computer's deploy projects, each with its newest deploys, and how many it may have (`limit`, orgo-web's
+   * DEPLOY_PROJECTS_PER_COMPUTER: negative, no cap; absent from an orgo-web before it, or a computer that can't host).
+   */
+  projects: (computerId: string) => hostingCall<{ projects?: OrgoDeployProject[]; limit?: number }>("GET", `/computers/${encodeURIComponent(computerId)}/deploy-projects`),
   /** One project, with its newest deploys. */
   project: (computerId: string, projectId: string) => hostingCall<OrgoDeployProject>("GET", `/computers/${encodeURIComponent(computerId)}/deploy-projects/${encodeURIComponent(projectId)}`),
   /**
@@ -1280,7 +1325,7 @@ export const deploys = {
    * deploy queues that. `env`: its variables, saved with it (Orgo keeps them encrypted), so its first build
    * has them; sent only when there are some.
    */
-  create: (computerId: string, app: { repo: string; name: string; port: number; env?: Record<string, string>; publicUrl?: false }) =>
+  create: (computerId: string, app: { repo: string; name: string; port: number; env?: Record<string, string>; publicUrl?: false; settings?: DeploySettings }) =>
     hostingCall<OrgoDeployProject>("POST", `/computers/${encodeURIComponent(computerId)}/deploy-projects`, {
       source: "ingot",
       repo: app.repo,
@@ -1290,6 +1335,8 @@ export const deploys = {
       ...(app.env && Object.keys(app.env).length ? { env: app.env } : {}),
       // (No public URL of its own: a Published site lives on its domains only. An orgo-web without the flag ignores it.)
       ...(app.publicUrl === false ? { public_url: false } : {}),
+      // How it builds and is checked, set as it's made, so its first build has them (they're changed after with deploys.change).
+      ...(app.settings ?? {}),
     }),
   /** Queue a deploy of one changeset (none: the newest on main). A newer deploy replaces one still queued. */
   deploy: (computerId: string, projectId: string, at?: string) =>

@@ -29,9 +29,10 @@ import { crmOpen } from "@/lib/crm-access";
 import { categoriesOpen } from "@/lib/memory-categories";
 import { tagsOf } from "@/lib/routine-catalog";
 import { CrmView, OpenCrm } from "./crm";
+import { OpenSkill } from "./skill-drafts";
 import { BoppyLoading, BotMoodsFrom, CallTalking, Mascot, talkingStore } from "./mascot";
 import { MemoryView, type MemoryOpen } from "./memory-categories";
-import { BROWSER_TAB, BrowserGoTo, browserTabOf, browsesHere, CHAT_TAB, electron, forgetTab, hostOf, isReading, memoryAgain, NewTab, OpenBotLocal, OpenInBrowser, OpenLink, OpenPreview, TabBar, WebTab, type BrowserGo, type PanelTab, type PreviewOpened } from "./panel-tabs";
+import { BROWSER_TAB, BrowserGoTo, browserTabOf, browsesHere, CHAT_TAB, electron, forgetTab, hostOf, isReading, LocalOnly, memoryAgain, NewTab, OpenBotLocal, OpenInBrowser, OpenLink, OpenPreview, TabBar, WebTab, type BrowserGo, type PanelTab, type PreviewOpened } from "./panel-tabs";
 import { PreviewTab } from "./preview-tab";
 import { MadeAppsHome, MadeAppTab, OpenMadeApp } from "./made-apps";
 import { appsStamp, HostedAppTab, OpenAppTask, OpenHostedApp, OpenSettings } from "./hosted-apps";
@@ -51,6 +52,7 @@ import { useNarrow } from "./narrow";
 import type { BotMenuActions } from "./bot-menu";
 import { NewThread } from "./new-thread";
 import { readyAgents } from "@/lib/agents";
+import { isLocalLink } from "@/lib/plain-words";
 import { footerPageOf, openFooterPage } from "./sidebar-footer";
 import { CloudUnreachable, SignIn, useAuthStatus } from "./sign-in";
 import { PickComputer, useSizePick } from "./computer-size";
@@ -67,7 +69,7 @@ import { RunsOnSettings } from "./runs-on";
 import { AgentInstancesSettings } from "./agent-instances";
 import { chatInWorkspace, currentWorkspace, option, post, radio, SideToggleIcon, teamOf, useAppState, useSelfHosted, useStateRefused } from "./ui";
 import { viewOnly } from "./view-only";
-import { readOnlyLine, seesBrowser } from "@/lib/shared";
+import { mayChange, panelAfterSwitch, panelEmpty, readOnlyLine, seesBrowser, type PanelHeld } from "@/lib/shared";
 import { duePings } from "@/lib/pings";
 import { UsageData, useAnalytics } from "./usage-data";
 import { YourData } from "./your-data";
@@ -162,6 +164,15 @@ function Bops({ state }: { state: AppState | null }) {
     if (mView !== "panel") setPanelBack(mView);
     setMView("panel");
   };
+  // A workspace shared with the user whose side panel would show nothing of the owner's (panelEmpty: a Member with no
+  // bot's browser) opens with it closed, so the chat gets the window, and leaving it puts the panel back as it was
+  // (panelAfterSwitch). Any other switch leaves it as it is, as does anything that changes inside a workspace.
+  const [panelHeld, setPanelHeld] = useState<PanelHeld | null>(null);
+  const panelSwitch = state ? panelAfterSwitch(panelHeld, state, panelOpen) : null;
+  if (panelSwitch) {
+    setPanelHeld(panelSwitch.held);
+    setPanelOpen(panelSwitch.open);
+  }
   // The sidebar on the left, or its rail of icons once you collapse it (sidebar-rail.tsx; this Mac
   // remembers; ⌘\ or the toggle).
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === "undefined" || localStorage.getItem(SIDEBAR_KEY) !== "0");
@@ -509,8 +520,9 @@ function Bops({ state }: { state: AppState | null }) {
         (tab.kind === "bot" && tab.id !== PROFILE_TAB));
     if (lead && !browsing && !focus) {
       // Its screen comes up with it, even with the side panel hidden, and the panel follows the action
-      // again (several at once show side by side), even if you'd picked a screen before.
-      setPanelOpen(true);
+      // again (several at once show side by side), even if you'd picked a screen before. Not where it would show nothing
+      // of the owner's (panelEmpty): it stays as the viewer left it.
+      if (!panelEmpty(state, state.bots)) setPanelOpen(true);
       if (lead.runsOn !== "mac") setPinned((p) => ({ ...p, [lead.botId]: false }));
       // In a workspace shared with the user, a lead on the owner's Mac is never the viewer's own Mac tab (opensMacTab).
       if (opensMacTab(state, lead)) {
@@ -825,8 +837,8 @@ function Bops({ state }: { state: AppState | null }) {
    * A bot's browser, shown (`url`: and that page opened there, in the viewer's control): the owner's tab beside the chat's
    * computer for the chat's bot, a browser tab for another bot; a teammate's is that bot's computer tab.
    */
-  const showBrowser = (botId: string, url?: string) => {
-    if (url) setBrowserGo({ botId, url, at: Date.now() });
+  const showBrowser = (botId: string, url?: string, here?: boolean) => {
+    if (url) setBrowserGo({ botId, url, at: Date.now(), ...(here ? { here } : {}) });
     if (botId === chatBotId && browserTab) return pickTab(BROWSER_TAB);
     // A Member's: that bot's computer tab is its browser.
     const b = state.bots.find((x) => x.id === botId);
@@ -835,8 +847,8 @@ function Bops({ state }: { state: AppState | null }) {
   };
   const openInBrowser = {
     // The owner's localhost link keeps Local (its preview, with Select and Draw); a teammate's opens in the bot's browser.
-    may: (botId: string, url?: string) => browsesHere(state, state.bots.find((b) => b.id === botId)) && !(url && !state.shared && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(url)),
-    open: (botId: string, url: string) => showBrowser(botId, url),
+    may: (botId: string, url?: string) => browsesHere(state, state.bots.find((b) => b.id === botId)) && !(url && !state.shared && isLocalLink(url)),
+    open: (botId: string, url: string, here?: boolean) => showBrowser(botId, url, here),
   };
   // The Watch chip: the chat's bot is browsing and its browser isn't in sight ("Boppy is browsing · Watch").
   const chatBot = state.bots.find((b) => b.id === chatBotId);
@@ -885,7 +897,7 @@ function Bops({ state }: { state: AppState | null }) {
       openComputer(fresh.botId);
     }
   };
-  const openChat = (id: string) => {
+  const openChat = (id: string, stay = false) => {
     setChatId(id);
     setMView("chat");
     setPrefill(null);
@@ -893,15 +905,15 @@ function Bops({ state }: { state: AppState | null }) {
     setThreadId(null);
     setComposing(false);
     setFocus(false);
-    setActive(CHAT_TAB);
+    if (!stay) setActive(CHAT_TAB);
   };
   /**
    * Ask a bot something (an example on Routines, or Ask <name>): its chat, with `text` in the message box
    * to change and send, never sent by itself, and the box focused.
    */
-  const askBot = (botId: string, text?: string) => {
+  const askBot = (botId: string, text?: string, stay = false) => {
     const id = botChatId(botId);
-    openChat(id);
+    openChat(id, stay);
     if (state.chats.some((c) => c.id === id)) setPrefill({ chatId: id, text: text ?? "", at: Date.now() });
   };
   /** The task Add app started (hosted-apps.tsx): its thread once the window has it, else its bot's chat, where its chip is. */
@@ -1072,10 +1084,12 @@ function Bops({ state }: { state: AppState | null }) {
     <OpenMadeApp.Provider value={openMadeApp}>
     <OpenHostedApp.Provider value={openHostedApp}>
     <OpenSettings.Provider value={(at, more) => openSettings(at, more)}>
+    <OpenSkill.Provider value={openSkills}>
     <OpenAppTask.Provider value={openAppTask}>
     <OpenBotComputer.Provider value={openBotComputer}>
     <OpenPreview.Provider value={openPreview}>
     <OpenBotLocal.Provider value={openBotLocal}>
+    <LocalOnly.Provider value={state.shared ? state.bots : null}>
     <ComposerBridgeProvider value={composerBridge}>
       <TooltipLayer />
       {/* A shared workspace's chats aren't the user's own: nothing of them is said as what they're looking at. */}
@@ -1371,7 +1385,7 @@ function Bops({ state }: { state: AppState | null }) {
                   ) : tab?.kind === "made-apps" ? (
                     <MadeAppsHome state={state} ws={tab.ws} />
                   ) : tab?.kind === "hosted-app" ? (
-                    <HostedAppTab key={tab.id} state={state} ws={tab.ws} name={tab.name} onAsk={askBot} />
+                    <HostedAppTab onBack={openApps} key={tab.id} state={state} ws={tab.ws} name={tab.name} onAsk={(id, text) => askBot(id, text, true)} />
                   ) : tab?.kind === "crm" ? (
                     // These two pages fade in from here (the others in their own files). The key is on the
                     // wrapper, so the page remounts exactly when it did before.
@@ -1572,10 +1586,12 @@ function Bops({ state }: { state: AppState | null }) {
         {!(tab?.kind === "mac" && panelOpen) && !state.shared && <MacPreviews state={state} onOpen={openMac} />}
       </div>
     </ComposerBridgeProvider>
+    </LocalOnly.Provider>
     </OpenBotLocal.Provider>
     </OpenPreview.Provider>
     </OpenBotComputer.Provider>
     </OpenAppTask.Provider>
+    </OpenSkill.Provider>
     </OpenSettings.Provider>
     </OpenHostedApp.Provider>
     </OpenMadeApp.Provider>
@@ -2318,10 +2334,11 @@ export function Settings({
   const apps = appsShown(state);
   // Your phone only where pairing works: the owner's own Bops window (the server says, /api/remote), never a shared workspace.
   const pairable = usePhonePairable(!state.shared);
-  // An Admin of a shared workspace has its Team too (who's in: lib/server/shared-people.ts); never its chart or email.
+  // An Admin of a shared workspace has its Team too (who's in: lib/server/shared-people.ts), and the Org chart whoever has
+  // its switch (an Admin always: cloud/member-access.ts Power); never its email.
   const adminHere = state.shared?.role === "admin";
   // The look is the owner's own window (never a shared workspace's): its pane is theirs alone too.
-  const fits = (p?: SettingsPane) => !!p && (p !== "domains" || domains) && (p !== "apps" || apps) && (p !== "look" || !state.shared) && (p !== "repos" || !state.shared) && (p !== "agents" || (!state.shared && selfHosted)) && (p !== "phone" || !state.shared) && (p !== "subscriptions" || !state.shared) && (!state.shared || ((p !== "team" || adminHere) && p !== "chart" && p !== "email"));
+  const fits = (p?: SettingsPane) => !!p && (p !== "domains" || domains) && (p !== "apps" || apps) && (p !== "look" || !state.shared) && (p !== "repos" || !state.shared) && (p !== "agents" || (!state.shared && selfHosted)) && (p !== "phone" || !state.shared) && (p !== "subscriptions" || !state.shared) && (!state.shared || ((p !== "team" || adminHere) && (p !== "chart" || mayChange(state, "chart", { soon: true })) && p !== "email"));
   const [pane, setPane] = useState<SettingsPane>(fits(at) ? at! : "profile");
   // A narrow window (narrow.ts) shows the nav or a place, never both: the nav first when Settings opened at no place in
   // particular; a place asked for (Logins, Plan and credit) opens at it, its Back going to the nav.
@@ -2379,7 +2396,8 @@ export function Settings({
   const workspace: NavItem[] = [
     item("general", "General"),
     ...(!shared || adminHere ? [item("team", "Team", { value: people || undefined })] : []),
-    ...(!shared ? [item("chart", "Org chart")] : []),
+    // The Org chart: in a workspace shared with the user, with its switch in Team (an Admin always: cloud/member-access.ts Power).
+    ...(mayChange(state, "chart", { soon: true }) ? [item("chart", "Org chart")] : []),
     item("bots", "Bots", { value: team.length || undefined }),
     item("logins", "Logins", { value: logins || undefined }),
     ...(!shared ? [item("email", "Email and phone")] : []),
@@ -2400,11 +2418,10 @@ export function Settings({
       {x.value !== undefined && <span className="shrink-0 text-[11.5px] font-normal tabular-nums text-[color:var(--ht-8a8a88)]">{x.value}</span>}
     </button>
   );
-  const group = (label: string, why: string | null, items: NavItem[], heading?: React.ReactNode) => (
+  const group = (label: string, items: NavItem[], heading?: React.ReactNode) => (
     <div className="flex flex-col gap-px pt-4">
-      <span className="px-2.5 text-[10.5px] font-semibold uppercase tracking-[0.05em] text-[color:var(--ht-8a8a88)]">{label}</span>
+      <span className="px-2.5 pb-0.5 text-[12px] font-semibold leading-4 text-[color:var(--ht-8a8a88)]">{label}</span>
       {heading}
-      {why && <span className="px-2.5 pb-1 text-[11px] leading-4 text-[color:var(--ht-a3a3a0)]">{why}</span>}
       {items.map(navRow)}
     </div>
   );
@@ -2439,28 +2456,28 @@ export function Settings({
   if (pane === "profile")
     body = (
       <>
-        <PaneHead title="Profile" sub="Who your bots work for, in every workspace." />
+        <PaneHead title="Profile" />
         <OwnerSettings owner={state.owner} email={user?.email} />
       </>
     );
   else if (pane === "plan")
     body = (
       <>
-        <PaneHead title="Plan and credit" sub="What you pay for Bops, your credit, and your bots' inboxes and numbers." />
+        <PaneHead title="Plan and credit" />
         <PlanAndCredit state={state} />
       </>
     );
   else if (pane === "usage")
     body = (
       <>
-        <PaneHead title="Usage" sub="What your bots used, in every workspace." />
+        <PaneHead title="Usage" />
         <UsageSection />
       </>
     );
   else if (pane === "reach")
     body = (
       <>
-        <PaneHead title="How bots reach you" sub="Your numbers and emails: how your bots know it's you." />
+        <PaneHead title="How bots reach you" />
         <ReachSettings />
       </>
     );
@@ -2483,14 +2500,14 @@ export function Settings({
   else if (pane === "ai" && BRAINS_ON)
     body = (
       <>
-        <PaneHead title="AI plans" sub="Your own AI plans and agent sign ins, for your bots' work." />
+        <PaneHead title="AI plans" />
         <BrainSettings state={state} onShowScreen={onShowScreen} onOpenVault={onOpenVault} />
       </>
     );
   else if (pane === "privacy")
     body = (
       <>
-        <PaneHead title="Privacy" sub="What Bops keeps, for how long, and what it shares." />
+        <PaneHead title="Privacy" />
         {!selfHosted && <UsageData />}
         {/* Where the user's things are kept and for how long: their own, never a shared workspace's owner's. */}
         {!selfHosted && !shared && <YourData />}
@@ -2531,7 +2548,7 @@ export function Settings({
   else if (pane === "mac")
     body = (
       <>
-        <PaneHead title={computerWords("This Mac")} sub="Permissions here, where your bots work, and their computers." />
+        <PaneHead title={computerWords("This Mac")} />
         <ThisMacSettings state={state} />
         <WhereBotsWork state={state} />
         {/* Bots in browsers on this Mac have no computer to run routines on; a self-hosted Bops has no Bops Cloud for a runner to share the state through. */}
@@ -2555,13 +2572,13 @@ export function Settings({
   else if (pane === "team" && adminHere)
     // An Admin's: the shared workspace's people, on the owner's seats (its plan stays the owner's: no upgrade from here).
     body = <Members key={state.shared?.projectId} state={state} source="/api/workspaces/shared/people" onUpgrade={() => {}} />;
-  else if (pane === "chart" && !shared)
+  else if (pane === "chart" && mayChange(state, "chart", { soon: true }))
     body = <TeamChart key={`${chartBot ?? ""}:${atAt ?? ""}`} state={state} focus={chartBot} onMakeBot={onMakeBot} onOpenPeople={() => go("team")} />;
   else if (pane === "apps" && apps) body = <MadeAppsHome state={state} ws={ws} />;
   else if (pane === "bots")
     body = (
       <>
-        <PaneHead title="Bots" sub={shared ? `${wsName}'s bots. Only the owner changes their settings.` : `${wsName}'s bots. Each has a settings page of its own.`} />
+        <PaneHead title="Bots" sub={shared ? `${wsName}'s bots. Only the owner changes their settings.` : undefined} />
         <WorkspaceBots state={state} onOpenBot={shared ? undefined : onOpenBot} />
       </>
     );
@@ -2569,7 +2586,7 @@ export function Settings({
   else if (pane === "email")
     body = (
       <>
-        <PaneHead title="Email and phone" sub={`How people reach ${wsName}'s bots.`} />
+        <PaneHead title="Email and phone" />
         <WorkspaceReach state={state} />
       </>
     );
@@ -2607,8 +2624,8 @@ export function Settings({
             <span className="truncate text-[11.5px] leading-4 text-[color:var(--ht-8a8a88)]">{user?.email ?? "Not signed in"}</span>
           </span>
         </div>
-        {group("Account", "Yours, in every workspace", account)}
-        {group("Workspace", shared ? "Shared with you" : "Shared with its people", workspace, switcher)}
+        {group("Account", account)}
+        {group("Workspace", workspace, switcher)}
         {/* Your widgets: opens Home (widgets.tsx), marked as being tested while lib/feature-status.ts says so. */}
         {!shared && onOpenPages && (
           // It leaves Settings for Home, where widgets live: it says so (task 87), with the arrow a link out has.
@@ -2634,7 +2651,7 @@ export function Settings({
             </svg>
           </span>
         )}
-        {team_.length > 0 && group("Orgo team only", null, team_)}
+        {team_.length > 0 && group("Orgo team only", team_)}
       </nav>
       <main data-settings-pane={pane} className={`${narrow && listing ? "hidden" : "flex"} min-h-0 min-w-0 flex-1 flex-col ${framed ? "" : "overflow-y-auto pb-8"}`}>
         {narrow && (

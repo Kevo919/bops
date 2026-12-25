@@ -104,7 +104,7 @@ export function MemorySheet({ state, onClose }: { state: AppState; onClose: () =
   );
 }
 
-const SECTION = "text-[12px] font-medium uppercase tracking-[0.04em] text-[color:var(--ht-9a9a98)]";
+const SECTION = "text-[12px] font-semibold text-[color:var(--ht-9a9a98)]";
 const BUTTON = "h-8 shrink-0 rounded-full bg-[color:var(--hb-0a0a0a)] px-3.5 text-[13px] font-medium text-[color:var(--bops-on-fill)] hover:bg-[color:var(--hb-2a2a2a)] disabled:opacity-40";
 const QUIET = "h-8 shrink-0 rounded-full bg-white px-3.5 text-[13px] font-medium shadow-[0_0_0_1px_var(--h-e2e2df)] hover:bg-[color:var(--hb-f7f7f6)] disabled:opacity-40";
 

@@ -4,6 +4,7 @@ import { botChatId, type AppState, type Bot, type Session } from "@/lib/types";
 import { Your, ownerWords, yourMac } from "@/lib/shared";
 import { BotAiSection } from "./bot-ai";
 import { useComputerWords } from "./computer-words";
+import { inCloud, MAC_OFF_HINT } from "./chat-switch";
 import { Segmented } from "./segmented";
 import { useBotSave } from "./sequences";
 
@@ -32,6 +33,8 @@ export function AiSlot({
   // Fixed words only: this computer's own name on Windows ("your PC"). A shared workspace's is the owner's, whose computer this one can't name.
   const computerWords = useComputerWords();
   const words = (text: string) => (state.shared ? ownerWords(state)(text) : computerWords(text));
+  // A workspace that runs everything in the cloud: its bots work on their own computers, so "Your Mac" isn't taken.
+  const cloud = inCloud(state, b);
   return (
     <div className="flex flex-col gap-3" data-ai-slot>
       <BotAiSection
@@ -45,7 +48,7 @@ export function AiSlot({
       />
       <Segmented
         title="Works on"
-        hint={runsOn === "auto" ? `Its cloud computer, or ${words(yourMac(state))} when a task needs it` : runsOn === "mac" ? words(`${Your(state)} Mac, always`) : "Its cloud computer, always"}
+        hint={cloud ? MAC_OFF_HINT : runsOn === "auto" ? `Its cloud computer, or ${words(yourMac(state))} when a task needs it` : runsOn === "mac" ? words(`${Your(state)} Mac, always`) : "Its cloud computer, always"}
         value={runsOn}
         options={[
           ["auto", "Auto"],
@@ -53,6 +56,7 @@ export function AiSlot({
           ["mac", words(`${Your(state)} Mac`)],
         ]}
         disabled={busy || !!state.shared}
+        off={cloud ? ["mac"] : undefined}
         onPick={(v) => void send({ runsOn: v })}
       />
       {error && (
