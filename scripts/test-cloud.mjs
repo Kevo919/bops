@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { WebSocketServer } from "ws";
+import { standInProgram } from "./stand-in-program.mjs";
 
 const rootPath = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const rootUrl = pathToFileURL(rootPath).href;
@@ -77,15 +78,13 @@ if (process.argv[2] === "-i") {
 writeFileSync(join(bin, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 // The relay agent: says it's connected on its control address until it's stopped.
 writeFileSync(
-  join(bin, "orgo-relay"),
-  `#!/usr/bin/env node
-const [host, port] = process.argv[process.argv.indexOf("--control-addr") + 1].split(":");
+  join(bin, "orgo-relay.cjs"),
+  `const [host, port] = process.argv[process.argv.indexOf("--control-addr") + 1].split(":");
 require("http").createServer((_, res) => res.end('{"connected":true}')).listen(Number(port), host);
 `,
-  { mode: 0o755 },
 );
 process.env.PATH = `${bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`;
-process.env.BOPS_RELAY_BIN = join(bin, "orgo-relay");
+process.env.BOPS_RELAY_BIN = standInProgram(bin, "orgo-relay", join(bin, "orgo-relay.cjs"));
 const freePort = () =>
   new Promise((resolve) => {
     const s = createServer().listen(0, "127.0.0.1", () => {

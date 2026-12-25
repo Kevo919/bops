@@ -1385,6 +1385,9 @@ const OA = await import(`${rootUrl}/lib/server/orgo-auth.ts`);
 const keyDir = join(scratch, "runner-key");
 mkdirSync(keyDir, { mode: 0o700 });
 writeFileSync(join(keyDir, ".orgo-secrets.env"), "export ORGO_API_KEY=sk_orgo_test\n", { mode: 0o600 });
+// (A runner is a bot's own Linux computer: it takes a key only from a file nobody else can read, which Windows can't show.)
+const RUNNER_HERE = process.platform !== "win32";
+if (!RUNNER_HERE) console.log("not on Windows: the parts a bot's own Linux computer runs");
 const asRunner = () => {
   RK.runnerKeyForTests.files([join(keyDir, ".orgo-secrets.env")]);
   OA.orgoAuthForTests.authFile(join(keyDir, "auth"));
@@ -1405,7 +1408,7 @@ const replyOnMac = async (askId, reply, message) => {
   cloudState.version++;
   await S.pullState();
 };
-try {
+if (RUNNER_HERE) try {
   asRunner();
   let toldOk;
   answers.push(
@@ -1652,7 +1655,7 @@ const RUNNER_DEV = (await import(`${rootUrl}/cloud/device.ts`)).deviceIdOf(USER.
 const OTHER_MAC = "dev_other_mac";
 const realNow = Date.now;
 process.env.TREG_TOKEN = "treg_test";
-try {
+if (RUNNER_HERE) try {
   // On a bot's computer: the routine's run waits on the OK, the computer isn't said to be in use for it, and Sam answers
   // an hour and a minute later. The run goes on to its end, the lookup made once.
   asRunner();
@@ -1937,7 +1940,7 @@ pc.status = "running";
 // On that computer, once it hears (woken for something else, or its next read): it takes its stopped request out, asks the
 // model nothing, and leaves the thread as Sam's Mac ended it. Stop then Try again, both heard at once: the request taken out
 // (never taken for a no), and the thread runs again there, afresh, to its end, still its own.
-try {
+if (RUNNER_HERE) try {
   asRunner();
   answers.push(() => response("resp_st1", [{ id: "fc_st1", type: "function_call", call_id: "call_st1", name: "get_data", arguments: JSON.stringify(DEAR) }]));
   const run = await R.runRoutine(acmeTask.routine.id, { manual: true });
