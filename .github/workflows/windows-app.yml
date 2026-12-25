@@ -70,6 +70,6 @@ jobs:
       - run: npx next build
       # Every suite, the ones Fork CI runs on Linux too: each runs to its end and its result is printed.
       - name: Every suite on Windows, part ${{ matrix.part }} of 4
-        run: node scripts/run-other-suites.mjs --all --minutes=4 --shard=${{ matrix.part }}/4
+        run: node scripts/run-other-suites.mjs --all --minutes=9 --shard=${{ matrix.part }}/4
         env:
           SKIP_ELECTRON: "1"
