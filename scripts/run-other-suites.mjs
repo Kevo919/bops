@@ -2,7 +2,8 @@
 // to its end, and says PASS or FAIL for each: one failure never hides another, and a new suite is picked up by
 // itself. A suite whose own header says --conditions=react-server gets it.
 //
-// Usage: node scripts/run-other-suites.mjs [--shard=1/4] [--minutes=6] [--list] [name ...]
+// Usage: node scripts/run-other-suites.mjs [--shard=1/4] [--minutes=6] [--list] [--all] [name ...]
+// (--all: the ones Fork CI names too, as on Windows, where nothing else runs them.)
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -17,7 +18,7 @@ const TAIL = 40;
 
 const named = new Set([...readFileSync(join(root, ".github/workflows/fork-ci.yml"), "utf8").matchAll(/scripts\/(test-[\w-]+\.mjs)/g)].map((m) => m[1]));
 const all = readdirSync(join(root, "scripts")).filter((f) => /^test-.*\.mjs$/.test(f)).sort();
-const suites = (only.length ? all.filter((f) => only.some((o) => basename(f, ".mjs") === o || f === o)) : all.filter((f) => !named.has(f))).filter((_, i) => i % of === at - 1);
+const suites = (only.length ? all.filter((f) => only.some((o) => basename(f, ".mjs") === o || f === o)) : all.filter((f) => process.argv.includes("--all") || !named.has(f))).filter((_, i) => i % of === at - 1);
 if (process.argv.includes("--list")) {
   console.log(suites.join("\n"));
   process.exit(0);
