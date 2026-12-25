@@ -347,7 +347,7 @@ await test("off, with the account set to This Mac: a press sends nothing and sho
   const was = globalThis.fetch;
   const sent = [];
   globalThis.fetch = async (url) => {
-    sent.push(String(url));
+    if (!/\/api\/config$/.test(String(url))) sent.push(String(url)); // (Which computer this is: asked by any card with the computer in its words.)
     return { ok: true, status: 200, json: async () => (String(url) === "/api/runs-on" ? { runsOn: "mac" } : { ok: true }) };
   };
   try {
