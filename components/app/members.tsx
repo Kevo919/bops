@@ -530,7 +530,7 @@ export function BotAccess({ bots, value, onChange, disabled, invite, keys }: { b
         <div className="flex flex-col gap-1 px-1 text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">
           {scope.shown && <span data-apps-legend>{APPS_WORDS.legend}</span>}
           {appsNote && <span data-apps-note>{appsNote}</span>}
-          {scope.shown && scope.older && <span data-apps-older>{APPS_WORDS.older}</span>}
+          {scope.shown && scope.older && <span data-apps-older>{sheetWords(APPS_WORDS.older)}</span>}
           <span data-computer-note>{invite ? COMPUTER_WORDS.afterJoin : writes ? COMPUTER_WORDS.legend : computerOn ? COMPUTER_WORDS.onWithoutWrite : COMPUTER_WORDS.needsWrite}</span>
           {!invite && keys?.note && <span data-keys-note>{keys.note}</span>}
         </div>

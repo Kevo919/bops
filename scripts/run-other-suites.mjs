@@ -64,12 +64,15 @@ function run(file) {
 /** What a bot's own Linux computer runs (its scripts, its runner, its brains): they need bash, /proc and Unix file rights. Linux runs these suites. */
 const LINUX_ONLY = new Set(["test-bops-repo-sh.mjs", "test-bot-env.mjs", "test-brains.mjs", "test-cli-agents.mjs", "test-runner-install.mjs", "test-runner-mode.mjs", "test-vm-identity.mjs"]);
 
+/** These need the test Postgres, which only the Linux run has beside it. */
+const NEEDS_POSTGRES = new Set(["test-profiles.mjs", "test-delete-messages-cloud.mjs", "test-your-apps-e2e.mjs"]);
+
 const failed = [];
 let skipped = 0;
 for (const file of suites) {
-  if (process.platform === "win32" && LINUX_ONLY.has(file)) {
+  if (process.platform === "win32" && (LINUX_ONLY.has(file) || NEEDS_POSTGRES.has(file))) {
     skipped++;
-    console.log(`SKIP  ${file}  (what a bot's Linux computer runs: tested on Linux)`);
+    console.log(`SKIP  ${file}  (${LINUX_ONLY.has(file) ? "what a bot's Linux computer runs" : "needs the test database"}: tested on Linux)`);
     continue;
   }
   const r = await run(file);
