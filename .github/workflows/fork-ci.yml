@@ -9,6 +9,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 # PR code receives no write permissions or repository secrets.
+# (Each test step runs even after one fails, so one push shows every failure.)
 permissions:
   contents: read
 
@@ -49,118 +50,172 @@ jobs:
       - name: Lint
         run: npm run lint
       - name: Look palette (no light-only colors in the window's classes)
+        if: ${{ !cancelled() }}
         # A raw hex, bg-ink or text-white in components/app can't turn dark: scripts/look-codemod.mjs converts them.
         run: node scripts/look-palette.mjs --check
       - name: Bot AI tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-bot-ai.mjs
       - name: Subscription UI tests
+        if: ${{ !cancelled() }}
         run: |
           node scripts/test-subscriptions-ui.mjs
           node scripts/test-subscriptions-ui.mjs --brains-off
       - name: Local subscription authentication tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-local-subscriptions.mjs
       - name: Bot tasks on this PC (Claude plan or OpenAI key) tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-pc-task-runner.mjs
       - name: Local Codex conversation process tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-local-codex-chat.mjs
       - name: Routine event admission boundary tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-routine-events.mjs
       - name: Desktop and phone proxy boundary tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-proxy.mjs
       - name: Documents a bot makes (docx/pptx/xlsx) tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-docs.mjs
       - name: Brain accounts and sign-in tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-brains.mjs
       - name: CLI agent tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-cli-agents.mjs
       - name: Windows fuse and authenticated shutdown tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-windows-fuses.mjs
       - name: Desktop update platform safety tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-updates.mjs
       - name: Local executor lifecycle tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-executor-lifecycle.mjs
       - name: Agents API Windows path serialization tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-agent-api-path.mjs
       - name: Phone pairing (Your phone) tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-easy-pairing.mjs
       - name: Agent Skill folder import tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-import-agent-skills.mjs
       - name: Host computer identity tests
+        if: ${{ !cancelled() }}
         run: |
           node scripts/test-computer-identity.mjs win32
           node scripts/test-computer-identity.mjs darwin
           node scripts/test-computer-identity.mjs linux
       - name: Config tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-config.mjs
       - name: Connections tests (Zapier MCP, Composio and OpenRouter checks)
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-connections.mjs
       - name: Connections card UI tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-connections-ui.mjs
       - name: Plain setup messages
+        if: ${{ !cancelled() }}
         run: node scripts/test-settings-copy.mjs
       - name: Composio (your account) tests (For You MCP)
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-composio-for-you.mjs
       - name: Services screen tests (service keys pasted in Settings)
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-service-keys.mjs
       - name: AgentPhone calls and texts tests (place_call, send_text, a stub AgentPhone)
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-agentphone-calls.mjs
       - name: Chat provider tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-chat-providers.mjs
       - name: Chat error card wording tests (a provider's no in plain words, never a key)
+        if: ${{ !cancelled() }}
         run: node --experimental-strip-types --no-warnings scripts/test-chat-error.mjs
       - name: Agent chip readiness tests (where the next message's tasks really run)
+        if: ${{ !cancelled() }}
         run: node --experimental-strip-types --no-warnings scripts/test-chat-readiness.mjs
       - name: Key check tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-key-check.mjs
       - name: LLM catalog tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-llms.mjs
       - name: LLM config (plain ESM) tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-llms-config.mjs
       - name: Models card tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-models-card.mjs
       - name: Models card UI tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-models-card-ui.mjs
       - name: OpenRouter presets, custom ids and Auto Router tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-openrouter-presets.mjs
       - name: Routine model tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-routine-model.mjs
       - name: Provider accounts tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-provider-accounts.mjs
       - name: Look permission and sanitizer tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-look.mjs
       - name: Programs in a skill's folder wait for approval, marked executable or not
+        if: ${{ !cancelled() }}
         run: node --experimental-strip-types --no-warnings scripts/test-program-files.mjs
       - name: Repo recipe tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-repo-recipes.mjs
       - name: Bot SOUL.md and MEMORY.md tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-bot-docs.mjs
       - name: Bot SOUL.md and MEMORY.md UI tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-bot-docs-ui.mjs
       - name: Bot Chrome reuse only when it is that bot's own (BG-09)
+        if: ${{ !cancelled() }}
         run: node scripts/test-chrome-identity.mjs
       - name: Bot full settings page UI tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-bot-settings-ui.mjs
       - name: Cron schedule tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-cron.mjs
       - name: Schedule tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-schedules.mjs
       - name: Voice typing card UI tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-handy-card-ui.mjs
       - name: Memory with blank IDs or off tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-memory-blank-config.mjs
       - name: Memory categories (Knowledge, Orbit) tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-memory-categories.mjs
       - name: Orgo plan and computers tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-plan.mjs
       - name: Reading web pages (safe fetch, web_fetch, monitors) tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-web.mjs
       - name: Apps on the web (Ingot, deploys, Locals) tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-hosted-apps.mjs
       - name: Runner mode (what a computer's runner runs) tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-runner-mode.mjs
       - name: Bops Cloud (session, providers, state, tunnel, a fake cloud) tests
+        if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-cloud.mjs
       - name: Workspaces shared with the user (read only, Write, every card by role) tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-shared.mjs
 
   # The web UI in a phone-sized window (scripts/test-mobile-layout.mjs): a production build served on loopback, a made-up
@@ -187,12 +242,16 @@ jobs:
       - name: Install Playwright's Chromium
         run: npx playwright install --with-deps chromium
       - name: Narrow window (phone) layout tests
+        if: ${{ !cancelled() }}
         run: node scripts/test-mobile-layout.mjs
       - name: Windows wording on the screens (no Mac words on a PC, scripts/test-windows-wording.mjs)
+        if: ${{ !cancelled() }}
         run: node scripts/test-windows-wording.mjs
       - name: AgentPhone panel in Settings, Services (light and dark)
+        if: ${{ !cancelled() }}
         run: node scripts/test-agentphone-services-ui.mjs
       - name: Chat error card (light and dark, desktop and phone)
+        if: ${{ !cancelled() }}
         run: node scripts/test-chat-error-ui.mjs
 
   android:

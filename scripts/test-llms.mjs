@@ -18,6 +18,8 @@ let count = 0;
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "next/server") specifier = "next/server.js";
+    // The guard proxy.ts asks reads the same settings as it loads: a fresh one for each fresh proxy.
+    if (specifier === "./lib/api-guard") specifier = `./lib/api-guard.ts${new URL(context.parentURL).search}`;
     if (specifier.startsWith("@/")) specifier = pathToFileURL(join(root, specifier.slice(2))).href;
     try { return next(specifier, context); }
     catch (error) {
