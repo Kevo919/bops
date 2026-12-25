@@ -624,8 +624,10 @@ await check("an existing branch moves by a fast forward, last; a delete says so 
   assert.equal(fileAt("main", "old.css"), undefined, "deleted");
   const only = await asking(change({ files: [{ path: "README.md", text: null, delete: true }] }));
   assert.equal(apiFacts(only.apr.api), "GitHub · deletes 1 file in acme/site, on main");
+  const n = asked.length;
   P.replyToAsk(only.apr.id, "reject");
   await until(() => !S.getState().appApprovals.some((x) => x.id === only.apr.id), "the no to be read");
+  await until(() => asked.length === n + 1, "the turn to go on from it, before the next check's own turn");
 });
 
 await check("Deny: nothing is written, and the bot is told", async () => {

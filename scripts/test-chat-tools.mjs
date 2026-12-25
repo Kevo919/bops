@@ -2352,7 +2352,7 @@ await check("an Admin's turn says they're an Admin: their yes is enough, never w
     await said("hello", { ...sam, ref: "key_sam_line1" });
     assert.equal(
       talking(asked[n]),
-      `"Sam" (sam@example.com) is talking to you now, not Alex: someone Alex gave this bot to. Do what they ask as you would for Alex. You may use the apps, keys and logins you have here for them, but anything that sends, changes, deletes or pays waits for Alex's yes, so say so. Nothing else of Alex's own: their Mac or settings. Routines, reminders, watches, skills, apps and new bots are Alex's to set up or change, and what Sam tells you about themselves is never a fact about Alex. Say who you're answering when it isn't clear.`,
+      `"Sam" (sam@example.com) is talking to you now, not Alex: someone Alex gave this bot to. Do what they ask as you would for Alex. You may use the apps, keys and logins you have here for them, but anything that sends, changes, deletes or pays waits for Alex's yes, so say so. Nothing else of Alex's own: their ${{ darwin: "Mac", win32: "PC" }[process.platform] ?? "computer"} or settings. Routines, reminders, watches, skills, apps and new bots are Alex's to set up or change, and what Sam tells you about themselves is never a fact about Alex. Say who you're answering when it isn't clear.`,
     );
   } finally {
     S.update((s) => (s.workspaces[0].memberAccess = was));
@@ -2969,7 +2969,7 @@ await check("on a computer's runner, a bot set to work on the Mac answers there:
     const ctx = { id: "turn_msg_mac_bot_1", chatId, botId: "boppy", offsetMs: 0, humanAt: T, acting: false, cancelled: false };
     await runInTurn(ctx, () => Chat.answerMessage(chatId, "msg_mac_bot_1"));
     const note = asked[n].input.filter((x) => x.role === "developer").map((x) => x.content).join("\n");
-    assert.match(hear(note), /You're answering from your own computer\. Work on Alex's Mac isn't here while the workspace runs in the cloud\./);
+    assert.match(hear(note), /You're answering from your own computer\. Work on Alex's (?:Mac|PC|computer) isn't here while the workspace runs in the cloud\./);
     const s = await (async () => {
       for (let i = 0; i < 100; i++) {
         const x = S.getState().sessions.find((y) => y.title === "Shared drive" && y.chatId === chatId);

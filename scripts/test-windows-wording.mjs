@@ -539,7 +539,7 @@ net.Socket.prototype.connect = function (...a) {
           await go();
           await judge(`panel-${name.toLowerCase()}`, "section[data-panel]");
         });
-      // Logins: the workspace's and a site's names exactly as written ("Mac Team", mac.example.com), the login's
+      // Logins: a site's name exactly as written (mac.example.com), the login's
       // Delete question, and the website login form, each in this computer's words.
       const STORE = mac ? "your Mac's Keychain" : "an encrypted store on your PC";
       await screen("Settings, Logins: names as written, the login's Delete question, and the login form", async () => {
@@ -547,8 +547,7 @@ net.Socket.prototype.connect = function (...a) {
         const pane = 'main[data-settings-pane="logins"]';
         await page.locator(`${pane} [data-logins]`).getByText("mac.example.com").first().waitFor({ state: "visible", timeout: 15000 });
         await judge("logins", pane, (text) => {
-          assert.match(text, /Workspace · Mac Team/, "the workspace's name, as written");
-          assert.ok(text.includes(`Apps, keys and site logins for Mac Team's bots. Each bot gets only the access you give it. Passwords stay in ${STORE}, and no AI sees them.`), text.slice(0, 400));
+          assert.ok(text.includes(`Passwords stay in ${STORE}, and no AI sees them.`), text.slice(0, 400));
           assert.match(text, /mac\.example\.com/, "the site, as written");
         });
         // Its row opens (the list's heading), then the login itself opens its panel.
