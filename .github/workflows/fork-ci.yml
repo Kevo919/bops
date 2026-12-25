@@ -1,6 +1,9 @@
 name: Fork CI
 
 on:
+  # A working branch is checked as it's pushed, before anyone opens a pull request for it.
+  push:
+    branches: ["claude/**", "zai/**", "zcode/**", "codex/**"]
   pull_request:
     branches: [windows-port]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -10,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:

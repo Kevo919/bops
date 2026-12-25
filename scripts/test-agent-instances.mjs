@@ -278,8 +278,10 @@ for (const req of others) {
 fakeState.shared = true;
 assert.equal((await call(asOwner())).status, 403, "a shared workspace's window doesn't see them");
 fakeState.shared = false;
-const proxySrc = readFileSync(join(root, "proxy.ts"), "utf8");
-assert.match(proxySrc, /path === "\/api\/agent-instances" && \(!token \|\| !LOOPBACK\.has/, "proxy.ts keeps every method to this desktop's window");
+// (proxy.ts asks lib/api-guard.ts of every call to the API; scripts/test-proxy.mjs runs its answers.)
+const guardSrc = readFileSync(join(root, "lib/api-guard.ts"), "utf8");
+assert.match(guardSrc, /const desktop = \(\) => !!token && LOOPBACK\.has\(hostname\(host\)\) && !request\.headers\.has\("x-bops-remote"\) && cookieOf\(request, "bops_remote"\) === undefined && fromWindow\(request, token\);/, "this desktop's window: its token, this machine's address, never a phone");
+assert.match(guardSrc, /if \(path === "\/api\/agent-instances" && !desktop\(\)\)/, "every method is kept to this desktop's window");
 assert.equal((await call(asOwner())).json.agents.length, 5);
 assert.equal(chat.agentsForTurn({ member: { name: "Sam" } }), false);
 assert.equal(chat.agentsForTurn({ outside: true }), false);
