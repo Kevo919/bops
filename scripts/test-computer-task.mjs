@@ -663,7 +663,9 @@ assert.match(asked.at(-1).instructions, /Anything that sends, changes, deletes o
     return asked.at(-1).instructions.split("\n\n").find((p) => p.includes("asked for this task")) ?? "";
   };
   const DEE = { userId: "user_dee", email: "dee@example.com", name: "Dee" };
-  const MEMBER_NOTE = "Dee, someone the user gave this bot to, asked for this task. Use the apps, keys and logins you have for it as you would for the user. Anything that sends, changes, deletes or pays waits for the user's yes, and a saved site login signs in only when it's set to sign in by itself. Nothing else of the user's own: their Mac, settings or memory.";
+  // (The user's own computer, by its word on this one.)
+  const { computerWords } = await import(`${rootUrl}/lib/computer-words.ts`);
+  const MEMBER_NOTE = "Dee, someone the user gave this bot to, asked for this task. Use the apps, keys and logins you have for it as you would for the user. Anything that sends, changes, deletes or pays waits for the user's yes, and a saved site login signs in only when it's set to sign in by itself. Nothing else of the user's own: their Mac, settings or memory.".replace("their Mac", computerWords("their Mac", process.platform));
   const admin = await noteOf({ userId: "user_ivy", email: "ivy@example.com", name: "Ivy" }, "Admin task");
   assert.equal(
     admin,

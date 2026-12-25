@@ -2954,7 +2954,7 @@ async function turn(botId: string, chatId: string, opts: TurnOptions = {}): Prom
       opts.outside ? "" : watchesNote([botId, ...below], b.isMain && !member),
       // Answered on the bot's computer (runner-chat.ts): what it can't do from there, said plainly (never sent elsewhere for it).
       // A bot set to work on the Mac, answered on its own computer (a workspace in the cloud: cloud/turns.ts computerFor).
-      onBox && b.runsOn === "mac" ? `You're answering from your own computer. Work on ${owner}'s Mac isn't here while the workspace runs in the cloud.` : "",
+      onBox && b.runsOn === "mac" ? pcWords`You're answering from your own computer. Work on ${owner}'s Mac isn't here while the workspace runs in the cloud.` : "",
       onBox
         ? `You're answering from your computer, not from ${owner}'s Mac.${offered.has("work_on_app") ? " Your workspace's apps on the web (Local, Preview and Published) work from here as always." : ""}${offered.has("create_skill") ? `${offered.has("work_on_app") ? " So do skills" : " Skills work from here too"}: a new one is saved as a draft, and a change to one is a proposal under your answer.` : ""} You can't set up routines, reminders or watches, make a new bot, a page, a picture or an app in Bops' panel, or hand work to a teammate from here yet: if asked, say plainly that you can't do that from your computer yet. Never say a tool isn't available in this chat, and never tell anyone to ask again somewhere else.`
         : "",

@@ -3,7 +3,7 @@
 name: Fork CI audit
 on:
   push:
-    branches: ["claude/next"]
+    branches: ["claude/next", "claude/original-baseline"]
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch: {}
@@ -50,6 +50,9 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       # The two-person stack builds its own throwaway Postgres cluster: the runners have no postgres tools.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql
+
+      # Some suites look at the screens in a real browser.
+      - run: npx playwright install --with-deps chromium
 
       # The UI suites run `next start` against a production build; build it here so they all see the same one.
       - run: npx next build

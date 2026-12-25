@@ -23,9 +23,13 @@ if (process.argv.includes("--list")) {
   process.exit(0);
 }
 
+/** Whether a suite's own header asks for --conditions=react-server ("Usage: node --conditions=react-server …"), not one that says it's not to have it. */
+const SERVER_SIDE = new Set(["test-windows-ssh.mjs"]); // (Its header doesn't say.)
+const serverSide = (file, head) => SERVER_SIDE.has(file) || /\bnode (?:--?[\w=-]+ )*--conditions=react-server\b/.test(head);
+
 function run(file) {
   const path = join(root, "scripts", file);
-  const flags = /--conditions=react-server/.test(readFileSync(path, "utf8").slice(0, 6000)) ? ["--conditions=react-server"] : [];
+  const flags = serverSide(file, readFileSync(path, "utf8").slice(0, 6000)) ? ["--conditions=react-server"] : [];
   return new Promise((done) => {
     const t0 = Date.now();
     const lines = [];

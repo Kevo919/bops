@@ -692,7 +692,9 @@ try {
   const landing = L.pollSignIn();
   try {
     await until(() => S.stateUser() === A, "A's state to load", 20_000);
-    assert.equal(readFileSync(join(scratch, "keychain", "orgo-api-key"), "utf8"), keyOf(B), "the Keychain is still being written");
+    // (Only a Mac's test Keychain is a plain file: elsewhere the key sits sealed in the app's own vault.)
+    if (process.platform === "darwin") assert.equal(readFileSync(join(scratch, "keychain", "orgo-api-key"), "utf8"), keyOf(B), "the Keychain is still being written");
+    else console.log("  (not looked at here: whether the Mac's Keychain is still being written)");
     assert.equal(OA.orgoKey(), keyOf(A), "but the key in use is A's already");
     assert.equal((await landing).status, "approved");
   } finally {

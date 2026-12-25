@@ -2336,7 +2336,7 @@ await check("an Admin's turn says they're an Admin: their yes is enough, never w
     const co = talking(asked[n]);
     assert.match(co, /^"Ivy" \(ivy@example\.com\) is talking to you now, not Alex: an Admin of this workspace, who may do what Alex may here\./);
     assert.match(co, /their yes is Alex's yes for everything here, paying included, so never ask Alex to approve what they ask/);
-    assert.match(co, /Still Alex's alone: deleting the workspace and handing it to someone else\. Alex's Mac, phone and what you remember about Alex are Alex's own, not this workspace's\./);
+    assert.match(co, /Still Alex's alone: deleting the workspace and handing it to someone else\. Alex's (?:Mac|PC|computer), phone and what you remember about Alex are Alex's own, not this workspace's\./);
     // Never the tools that are the owner's own: their phone, their memory, their connected accounts' drafts.
     const coTools = toolNames(asked[n]);
     for (const no of ["text_me", "remember", "recall", "draft_reply"]) assert.ok(!coTools.includes(no), `a co-owner's turn: no ${no}`);

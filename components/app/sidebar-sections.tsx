@@ -338,7 +338,7 @@ function AskCard({ ask: a, botName, where, shared, onOpen }: { ask: AppApproval;
             <button disabled={busy} onClick={() => void decide("reject")} className={`${btn} bg-[color:var(--hb-f2f2f0)] hover:bg-[color:var(--hb-eaeae7)]`}>
               Deny
             </button>
-            {!taskWrite(a) && !a.onceOnly && (
+            {!a.onceOnly && !taskWrite(a) && (
               <button disabled={busy} onClick={() => void decide("always")} title={scope} className={`${btn} bg-[color:var(--hb-f2f2f0)] hover:bg-[color:var(--hb-eaeae7)]`}>
                 Always allow
               </button>

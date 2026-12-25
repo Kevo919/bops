@@ -536,7 +536,7 @@ await check("review 4: sandbox code, raw HTTP and a run naming no slug ask every
   // The cards hide Always allow and Allow for this thread for these.
   for (const f of ["components/app/chat-view.tsx", "components/app/sidebar-sections.tsx"]) {
     const src = readFileSync(`${rootPath}/${f}`, "utf8");
-    assert.match(src, /\{!a\.onceOnly && \(\s*<button[\s\S]{0,120}?decide\("always"\)/, `${f}: Always allow hidden`);
+    assert.match(src, /\{!a\.onceOnly && !taskWrite\(a\) && \(\s*<button[\s\S]{0,120}?decide\("always"\)/, `${f}: Always allow hidden`);
     assert.match(src, /!a\.onceOnly && \(a\.kind === "app"/, `${f}: Allow for this thread hidden`);
   }
 });

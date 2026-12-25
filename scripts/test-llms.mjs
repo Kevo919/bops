@@ -88,7 +88,7 @@ try {
       Object.assign(process.env, env);
       // These proxy settings are captured at module load: fresh module for every scenario.
       const { proxy, config } = await import(`${pathToFileURL(join(root, "proxy.ts")).href}?case=${++generation}`);
-      assert.equal(config.matcher, "/api/:path*");
+      assert.equal(config.matcher, "/api/((?!bots/files$).*)", "every call but a file's bytes, which its own route guards (lib/api-guard.ts)");
       const responses = ["/api/state", "/api/llms"].map(path => proxy(new NextRequest(`http://${host}${path}`, { headers: { host, ...headers } })));
       assert.deepEqual(responses.map(r => r.status), [expected, expected]);
       for (const response of responses) assert.equal(response.headers.get("x-middleware-next"), expected === 200 ? "1" : null);
