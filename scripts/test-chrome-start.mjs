@@ -275,7 +275,8 @@ try {
     let finished = false;
     await killTree(4242, { platform: "win32", run: (cmd, args, cb) => (calls.push([cmd, ...args]), setTimeout(() => ((finished = true), cb(null)), 50)) });
     assert.equal(finished, true, "waited for taskkill");
-    assert.deepEqual(calls, [["taskkill", "/PID", "4242", "/T", "/F"]]);
+    assert.match(calls[0][0], /^[A-Z]:\\Windows\\System32\\taskkill\.exe$/i, "Windows' own, by its full address");
+    assert.deepEqual(calls.map((c) => c.slice(1)), [["/PID", "4242", "/T", "/F"]]);
     // taskkill failing (already gone) is fine.
     await killTree(4243, { platform: "win32", run: (cmd, args, cb) => cb(new Error("not found")) });
   });

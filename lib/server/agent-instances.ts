@@ -10,6 +10,7 @@ import { fromThisMac } from "./owner-email";
 import { getState } from "./store";
 import { fromBopsWindow } from "./ui-token";
 import { dataRoot } from "./user-paths";
+import { windowsBin } from "@/lib/windows-bin";
 
 /*
  * Agents you run (Settings, Agents you run): the owner's own DeepSeek Harness and Hermes Agent instances, as many as
@@ -340,7 +341,7 @@ function killTree(child: ChildProcess): Promise<void> {
   if (!pid || child.exitCode !== null) return Promise.resolve();
   if (process.platform === "win32")
     return new Promise((done) => {
-      const k = spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, stdio: "ignore" });
+      const k = spawn(windowsBin("taskkill"), ["/T", "/F", "/PID", String(pid)], { windowsHide: true, stdio: "ignore" });
       k.on("error", () => done());
       k.on("close", () => done());
     });

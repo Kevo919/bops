@@ -2,6 +2,7 @@ import "server-only";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { inUseFromCount, windowsChromeAt } from "./chrome-start";
+import { windowsBin } from "@/lib/windows-bin";
 
 /**
  * Tasks on a Windows PC, where local.ts was written for the Mac: Chrome in another place, its version
@@ -27,7 +28,7 @@ export const windowsChrome = () => windowsChromeFound().path;
 function windowsChromeAppPath() {
   for (const key of ["HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe", "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe"])
     try {
-      const out = execFileSync("reg", ["query", key, "/ve"], { timeout: 2000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).toString();
+      const out = execFileSync(windowsBin("reg"), ["query", key, "/ve"], { timeout: 2000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).toString();
       const v = /REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/im.exec(out)?.[1]?.replace(/^"|"$/g, "");
       if (v && existsSync(v)) return v;
     } catch {}
@@ -38,7 +39,7 @@ function windowsChromeAppPath() {
 export function windowsChromeVersion() {
   for (const key of ["HKCU\\Software\\Google\\Chrome\\BLBeacon", "HKLM\\Software\\Google\\Chrome\\BLBeacon"])
     try {
-      const out = execFileSync("reg", ["query", key, "/v", "version"], { timeout: 2000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).toString();
+      const out = execFileSync(windowsBin("reg"), ["query", key, "/v", "version"], { timeout: 2000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).toString();
       const v = /version\s+REG_SZ\s+([\d.]+)/i.exec(out)?.[1];
       if (v) return v;
     } catch {}
@@ -57,7 +58,7 @@ const FIND = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-
 
 const ps = (script: string, root: string) =>
   new Promise<string>((resolve) =>
-    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 15000, env: { ...process.env, BOPS_CHROME_ROOT: root } }, (_, out) => resolve(String(out ?? ""))),
+    execFile(windowsBin("powershell"), ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 15000, env: { ...process.env, BOPS_CHROME_ROOT: root } }, (_, out) => resolve(String(out ?? ""))),
   );
 
 export const botChromesRunning = async (root: string) => Number((await ps(`@(${FIND}).Count`, root)).trim()) > 0;
@@ -70,7 +71,7 @@ export const botChromesRunning = async (root: string) => Number((await ps(`@(${F
 export const profileChromeRunning = (profile: string) =>
   new Promise<boolean>((resolve) =>
     execFile(
-      "powershell.exe",
+      windowsBin("powershell"),
       ["-NoProfile", "-NonInteractive", "-Command", `@(${FIND}).Count`],
       { windowsHide: true, timeout: 15000, env: { ...process.env, BOPS_CHROME_ROOT: profile } },
       (e, out) => resolve(inUseFromCount(e, String(out ?? ""))),

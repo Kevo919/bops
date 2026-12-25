@@ -1,5 +1,6 @@
 import "server-only";
 import { spawn, type ChildProcess } from "node:child_process";
+import { windowsBin } from "@/lib/windows-bin";
 
 /**
  * This Mac awake while a task runs. Bops' server runs on the user's Mac, so a Mac that idles to sleep
@@ -25,7 +26,7 @@ try { Wait-Process -Id $env:BOPS_AWAKE_FOR } catch {}
 
 function startAwake(): ChildProcess {
   if (process.platform === "win32")
-    return spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WINDOWS_AWAKE], {
+    return spawn(windowsBin("powershell"), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WINDOWS_AWAKE], {
       stdio: "ignore",
       windowsHide: true,
       env: { ...process.env, BOPS_AWAKE_FOR: String(process.pid) },

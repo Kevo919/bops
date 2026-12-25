@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "n
 import { StringDecoder } from "node:string_decoder";
 import { redactDeep } from "@/lib/secret-patterns";
 import { stopOf, type CliEvent } from "./cli-agents";
+import { windowsBin } from "@/lib/windows-bin";
 
 /**
  * Who runs a bot task on this PC (Settings, Bot tasks on this PC):
@@ -506,7 +507,7 @@ export async function stopClaude(child: ChildProcess, graceMs = 5000): Promise<b
   if (!pid) return true;
   if (process.platform === "win32") {
     if (child.exitCode === null && child.signalCode === null)
-      await new Promise<void>((r) => execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => r()));
+      await new Promise<void>((r) => execFile(windowsBin("taskkill"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => r()));
     return Promise.race([exited(child).then(() => true), sleep(graceMs + 5000).then(() => false)]);
   }
   const signal = (sig: NodeJS.Signals) => {

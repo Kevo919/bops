@@ -9,6 +9,7 @@ import { bot, getState, ownerName, session } from "./store";
 import { allows, NeedsOk } from "./permission";
 import { editBotSettings } from "./bot-settings";
 import { othersThread, settingsOf, type Bot } from "@/lib/types";
+import { windowsBin } from "@/lib/windows-bin";
 
 /**
  * A bot's own MCP servers (Model Context Protocol): the servers config/bops.yaml names under `mcp:
@@ -141,7 +142,7 @@ function killServer(proc: ChildProcess) {
   const plan = killPlan(proc);
   try {
     if (plan === "kill") proc.kill();
-    else if (plan !== "gone") execFile("taskkill", plan.taskkill, { windowsHide: true }, () => {});
+    else if (plan !== "gone") execFile(windowsBin("taskkill"), plan.taskkill, { windowsHide: true }, () => {});
   } catch {}
 }
 
