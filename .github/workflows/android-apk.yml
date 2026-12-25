@@ -1,11 +1,12 @@
 # Builds the Bops Android app and puts it at one link that never changes:
-#   https://github.com/Kevo919/bops/releases/download/android-latest/bops-remote.apk
-# Runs when android/ changes on windows-port, or by hand from the Actions tab. Each run replaces the APK.
-# A run on any other branch publishes to the android-latest-test prerelease instead, never android-latest.
+#   https://github.com/Kevo919/bops/releases/download/android-latest/bops-remote.apk   (phone)
+#   https://github.com/Kevo919/bops/releases/download/android-latest/bops-watch.apk    (Wear OS / Galaxy Watch)
+# Runs and publishes when android/ changes on windows-port. By hand from the Actions tab it only builds and checks,
+# unless you tick "publish": then windows-port replaces android-latest, any other branch android-latest-test.
 #
-# Signing: with the four ANDROID_* secrets below set, the APK is release-signed with that one key, so each
-# new APK installs over the last. Without them it is debug-signed: it installs fine, but GitHub's debug key
-# changes from run to run, so an update means uninstalling the old app first. See docs/android-install.md.
+# Signing: the four ANDROID_KEY* secrets hold the Bops release key (android/signing/README.md). Publishing needs it,
+# and every published APK must carry its certificate. Without the secrets a run builds debug-signed APKs to test the
+# build, and publishes nothing.
 name: Android APK
 
 on:
@@ -15,6 +16,11 @@ on:
       - "android/**"
       - ".github/workflows/android-apk.yml"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the APKs (off = build and check only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,7 +38,10 @@ jobs:
       contents: write
     env:
       BOPS_VERSION_CODE: ${{ github.run_number }}
+      # The release this build lives in; the apps check this one for updates (Watch & updates).
+      BOPS_RELEASE_TAG: ${{ github.ref == 'refs/heads/windows-port' && 'android-latest' || 'android-latest-test' }}
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+      PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -46,9 +55,15 @@ jobs:
             android/**/*.gradle*
             android/gradle/wrapper/gradle-wrapper.properties
       - name: Install Android SDK packages
-        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0"'
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Refuse to publish without the release key
+        if: env.PUBLISH == 'true' && env.HAS_KEYSTORE != 'true'
+        run: |
+          echo "::error::The ANDROID_KEY* signing secrets are missing, so there is nothing safe to publish. See android/signing/README.md."
+          exit 1
 
       - name: Build signed release APK
         if: env.HAS_KEYSTORE == 'true'
@@ -58,29 +73,43 @@ jobs:
           BOPS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           BOPS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          export BOPS_KEYSTORE_FILE="$RUNNER_TEMP/bops-release.jks"
-          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$BOPS_KEYSTORE_FILE"
+          # The key exists as a file only for this step.
+          export BOPS_KEYSTORE_FILE="$RUNNER_TEMP/bops-release.p12"
           trap 'rm -f "$BOPS_KEYSTORE_FILE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$BOPS_KEYSTORE_FILE"
           cd android
-          ./gradlew assembleRelease
+          ./gradlew :app:assembleRelease :wear:assembleRelease :wear:testReleaseUnitTest :app:testReleaseUnitTest
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/bops-remote.apk"
-          echo "SIGNING=release-signed (stable key: new versions install over old ones)" >> "$GITHUB_ENV"
+          cp wear/build/outputs/apk/release/wear-release.apk "$RUNNER_TEMP/bops-watch.apk"
+          echo "SIGNING=release-signed with the Bops key (new versions install over old release-signed ones)" >> "$GITHUB_ENV"
 
       - name: Build debug APK (no signing secrets set)
         if: env.HAS_KEYSTORE != 'true'
         run: |
           cd android
-          ./gradlew assembleDebug
+          ./gradlew :app:assembleDebug :wear:assembleDebug :wear:testDebugUnitTest :app:testDebugUnitTest
           cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/bops-remote.apk"
-          echo "SIGNING=debug-signed (no signing key set up yet: to update, uninstall the old app first, then install this one)" >> "$GITHUB_ENV"
+          cp wear/build/outputs/apk/debug/wear-debug.apk "$RUNNER_TEMP/bops-watch.apk"
+          echo "SIGNING=debug-signed (test build, never published)" >> "$GITHUB_ENV"
 
       - name: Check the APK
         run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$RUNNER_TEMP/bops-remote.apk" | head -3
-          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$RUNNER_TEMP/bops-remote.apk" | head -1
-          (cd "$RUNNER_TEMP" && sha256sum bops-remote.apk | tee bops-remote.apk.sha256)
+          # Signed by the Bops release key, not an exposed one, and the same for both (the Data Layer needs that).
+          if [ "$HAS_KEYSTORE" = true ]; then MODE=release; else MODE=debug; fi
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner" bash android/signing/check-apk-signer.sh "$MODE" \
+            "$RUNNER_TEMP/bops-remote.apk" "$RUNNER_TEMP/bops-watch.apk"
+          for apk in bops-remote bops-watch; do
+            "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$RUNNER_TEMP/$apk.apk" | head -1
+            (cd "$RUNNER_TEMP" && sha256sum $apk.apk | tee $apk.apk.sha256)
+          done
+          # The update feed the apps read (UpdateFeed.kt): version + SHA-256 of each APK in this release.
+          printf '{"versionCode":%s,"phone":{"asset":"bops-remote.apk","sha256":"%s"},"watch":{"asset":"bops-watch.apk","sha256":"%s"}}\n' \
+            "$BOPS_VERSION_CODE" "$(cut -d' ' -f1 "$RUNNER_TEMP/bops-remote.apk.sha256")" "$(cut -d' ' -f1 "$RUNNER_TEMP/bops-watch.apk.sha256")" \
+            > "$RUNNER_TEMP/android-version.json"
+          cat "$RUNNER_TEMP/android-version.json"
 
       - name: Publish to the prerelease
+        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -95,7 +124,11 @@ jobs:
             echo
             echo "Signing: $SIGNING."
             echo
-            echo "SHA-256: \`$(cut -d' ' -f1 "$RUNNER_TEMP/bops-remote.apk.sha256")\`"
+            echo "SHA-256 (phone): \`$(cut -d' ' -f1 "$RUNNER_TEMP/bops-remote.apk.sha256")\`"
+            echo
+            echo "Watch app (Wear OS / Galaxy Watch): bops-watch.apk. Install the phone app first. See docs/android-install.md, Watch."
+            echo
+            echo "SHA-256 (watch): \`$(cut -d' ' -f1 "$RUNNER_TEMP/bops-watch.apk.sha256")\`"
           } > "$NOTES"
           if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
             # Point the tag at this build's commit, then refresh the notes.
@@ -106,5 +139,7 @@ jobs:
               --title "Bops for Android ($TAG)" --notes-file "$NOTES"
           fi
           gh release upload "$TAG" --repo "$REPO" --clobber \
-            "$RUNNER_TEMP/bops-remote.apk" "$RUNNER_TEMP/bops-remote.apk.sha256"
-          echo "Download: https://github.com/$REPO/releases/download/$TAG/bops-remote.apk" >> "$GITHUB_STEP_SUMMARY"
+            "$RUNNER_TEMP/bops-remote.apk" "$RUNNER_TEMP/bops-remote.apk.sha256" \
+            "$RUNNER_TEMP/bops-watch.apk" "$RUNNER_TEMP/bops-watch.apk.sha256" "$RUNNER_TEMP/android-version.json"
+          echo "Phone: https://github.com/$REPO/releases/download/$TAG/bops-remote.apk" >> "$GITHUB_STEP_SUMMARY"
+          echo "Watch: https://github.com/$REPO/releases/download/$TAG/bops-watch.apk" >> "$GITHUB_STEP_SUMMARY"
