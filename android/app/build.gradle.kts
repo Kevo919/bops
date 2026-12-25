@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Stops here if the keystore holds a key that was exposed (../signing/README.md).
+apply(from = rootProject.file("signing/refuse-exposed-key.gradle.kts"))
+
 // CI sets these (see .github/workflows/android-apk.yml); a local build without them is unchanged.
 // BOPS_VERSION_CODE rises with every CI build so a newer APK installs over an older one.
 val ciVersionCode = System.getenv("BOPS_VERSION_CODE")?.toIntOrNull()

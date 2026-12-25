@@ -1,9 +1,12 @@
-# Signing key (encrypted)
+# Signing key
 
-`android-signing.p12.enc` is the one permanent key that signs every Bops phone and watch APK, so each new build installs over the last (Android only accepts an update signed with the same key) and the watch app can talk to the phone app.
+One key signs every published Bops phone and watch APK, so each new build installs over the last and the watch app can talk to the phone app. It is for Bops only: other apps have their own.
 
-- It is **AES-256 encrypted** (`openssl enc -aes-256-cbc -pbkdf2 -iter 600000`). Without the password it is useless.
-- The password lives only in the repo secret **`ANDROID_SIGNING_PASSWORD`** (and with the owner). CI decrypts the key into a temp file, signs, and deletes it.
-- Alias: `kevo-apps`. The certificate fingerprint is printed in each build's log (Check the APK).
-- **Made by CI, not by a person:** the first build that finds the `ANDROID_SIGNING_PASSWORD` secret and no key here creates the key on GitHub's runner, encrypts it with that password, and commits only the encrypted file. Nobody, including the agents, ever sees the unencrypted key or the password. The same encrypted file is copied to Kevo919/J.a.r.v.i.s, so both projects share one key (same password secret there).
-- Never commit the decrypted `.p12` or the password. To rotate: make a new key, re-encrypt, replace the file and the secret. Every installed app then needs one uninstall + reinstall.
+- **No key file belongs in this repo, encrypted or not.** The repo is public, and so is its history.
+- The key lives in four repo secrets, and in the owner's private backup: `ANDROID_KEYSTORE_B64` (the PKCS12 file, base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
+- `release-cert.sha256` is the certificate's fingerprint (public). CI won't publish an APK signed by anything else.
+- `refused-certs.sha256` lists exposed keys. Gradle stops before signing with one (`refuse-exposed-key.gradle.kts`), and CI checks the finished APKs too (`check-apk-signer.sh`).
+
+**Exposed key:** `kevo-apps` (SHA-256 `E5:7A:57…C7:DF`) was committed here, encrypted, on 2026-11-11 and removed the same day, but it is still in the public history. No published Bops APK was signed with it. Never use it.
+
+**To replace the key:** make a new one outside the repo, update the four secrets and `release-cert.sha256`, and add the old fingerprint to `refused-certs.sha256`. Every installed app then needs one uninstall and reinstall.
