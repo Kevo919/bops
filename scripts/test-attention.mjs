@@ -150,5 +150,6 @@ await test("other parts of cloudDoes are no part of it; once it goes (a kill swi
 });
 
 console.log(`\nattention: ${passed} passed`);
-rmSync(scratch, { recursive: true, force: true });
+process.chdir(tmpdir()); // (Windows removes no folder a program is in.)
+rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 process.exit(0);

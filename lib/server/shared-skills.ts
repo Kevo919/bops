@@ -1,4 +1,5 @@
 import "server-only";
+import { isAbsolute } from "node:path";
 import { sharedSkillsWho } from "@/lib/shared";
 import { OWNER_HERE_LINE } from "@/lib/member-access";
 import { keptLabel } from "@/lib/skill-labels";
@@ -273,7 +274,7 @@ export async function sharedSkillAct(b: Json): Promise<Json> {
     }
     case "import": {
       const path = str(b.path);
-      if (!path || !path.startsWith("/")) throw new SkillError("Pick a folder.");
+      if (!path || !isAbsolute(path)) throw new SkillError("Pick a folder.");
       if (slug) {
         // Update from folder: the folder is its next version, published in Orgo at once (the window asked first).
         const x = await findRemote(pid, kind, slug);

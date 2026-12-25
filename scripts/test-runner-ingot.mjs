@@ -164,6 +164,7 @@ await check("a token is never dropped from a runner (revoking is the owner's acc
 });
 
 ingotServer.close();
-rmSync(scratch, { recursive: true, force: true });
+process.chdir(tmpdir()); // (Windows removes no folder a program is in.)
+rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 console.log(`runner ingot: ${passed} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

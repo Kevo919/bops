@@ -109,7 +109,7 @@ export function limitPick(text: string): "bops" | "wait" | "retry" | undefined {
 /* ---------------- Claude Code ---------------- */
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-const base = (p: unknown) => (str(p) ?? "a file").replace(/\/+$/, "").split("/").pop() || "a file";
+const base = (p: unknown) => (str(p) ?? "a file").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "a file";
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /** Claude Code's own tools as the thread shows them, worded like a Bops agent's steps ("ran npm test", "edited cart.ts"). Bops' MCP tools by their own names. */
