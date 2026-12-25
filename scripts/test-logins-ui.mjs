@@ -155,10 +155,10 @@ const DASHES = /[‒–—―]| - /;
 
 const NOW = Date.now();
 const DAY = 24 * 3600_000;
-const BOPPY = { id: "boppy", name: "Boppy", role: "Chief of Staff", color: "var\(--h-c8f25a\)", isMain: true, computerStatus: "ready", computerId: "desk-boppy", workspaceId: "ws_fern", access: { ca_sales: "read" } };
-const SALES = { id: "sales", name: "Sales", role: "Sales", color: "var\(--h-2bb673\)", isMain: false, computerStatus: "none", workspaceId: "ws_fern", access: { ca_attio: "act" } };
-const SUPPORT = { id: "support", name: "Support", role: "Support", color: "var\(--h-5b8def\)", isMain: false, computerStatus: "none", workspaceId: "ws_fern", access: { ca_sales: "none" } };
-const REX = { id: "rex", name: "Rex", role: "Chief of Staff", color: "var\(--h-f79009\)", isMain: true, computerStatus: "none", workspaceId: "ws_north" };
+const BOPPY = { id: "boppy", name: "Boppy", role: "Chief of Staff", color: "#C8F25A", isMain: true, computerStatus: "ready", computerId: "desk-boppy", workspaceId: "ws_fern", access: { ca_sales: "read" } };
+const SALES = { id: "sales", name: "Sales", role: "Sales", color: "#2BB673", isMain: false, computerStatus: "none", workspaceId: "ws_fern", access: { ca_attio: "act" } };
+const SUPPORT = { id: "support", name: "Support", role: "Support", color: "#5B8DEF", isMain: false, computerStatus: "none", workspaceId: "ws_fern", access: { ca_sales: "none" } };
+const REX = { id: "rex", name: "Rex", role: "Chief of Staff", color: "#F79009", isMain: true, computerStatus: "none", workspaceId: "ws_north" };
 const stateOf = (o = {}) => ({
   account: { user: { id: "u_ava", name: "Ava Reed", email: "ava@fernway.example" } },
   owner: { name: "Ava" },

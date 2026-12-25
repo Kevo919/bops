@@ -76,11 +76,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 GATE_BIN="${BOPS_GATE_BIN:-$HERE/bops-ai-gate}"
 # Tests only: the gate's fake provider (bops-ai-gate reads these).
 GATE_TEST="${BOPS_GATE_TEST:-}"; GATE_UPSTREAM="${BOPS_GATE_UPSTREAM:-}"
-# The PATH this was started with: the key gate's Python is looked up there, for a run's own clean PATH has
-# none on Windows (there is no python3 on its /usr/bin there; there always is on Linux and the Mac).
-BOOT_PATH="${PATH}"
-# Bops' own Python calls go through it; a bot's run still sees only the clean PATH.
-py() { PATH="$BOOT_PATH" python3 "$@"; }
+# Bops' own Python calls. On Linux and the Mac they use the PATH in force where they're made, so a bot's run
+# finds python3 on the clean one only. Windows has no python3 there, so on it alone the PATH this was started
+# with is searched too.
+case "$(uname -s 2>/dev/null)" in MINGW* | MSYS* | CYGWIN*) ON_WINDOWS=1; BOOT_PATH="$PATH" ;; *) ON_WINDOWS=""; BOOT_PATH="" ;; esac
+py() { PATH="${BOOT_PATH:-$PATH}" python3 "$@"; }
 # No CLI's own folder is on a run's PATH: claude and opencode are found only through a bot's wrappers. Claude
 # Code's own sign in, status and sign out (its account's own, no bot's) keep its folder on theirs, as before.
 RUNS="/usr/local/bin:/usr/bin:/bin"
@@ -349,16 +349,17 @@ print(out)
 
 # This run's gate (bops-ai-gate): the key goes into its stdin, never a command line or a variable anything
 # else sees, and the run gets a fresh token and the gate's address. The gate's parent is this process, which
-# becomes the CLI (exec), so the gate goes when the run does.
+# becomes the CLI (exec), so the gate goes when the run does. (Called straight, not through py(): a function in a
+# pipeline is one more process between them, and the gate would outlive the run.)
 gate_up() {
   [ -n "$KEY" ] || { echo "no key for this run" >&2; exit 1; }
   TOKEN="bopsrun_$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
   PF="$G/gate-$$.port"
   rm -f "$PF"
   if [ -n "$GATE_TEST" ]; then
-    printf '%s\n%s\n' "$TOKEN" "$KEY" | PATH="$BOOT_PATH" BOPS_GATE_TEST="$GATE_TEST" BOPS_GATE_UPSTREAM="$GATE_UPSTREAM" python3 -I "$GATE_BIN" --route "$ROUTE" --port-file "$PF" > /dev/null 2>&1 &
+    printf '%s\n%s\n' "$TOKEN" "$KEY" | PATH="${BOOT_PATH:-$PATH}" BOPS_GATE_TEST="$GATE_TEST" BOPS_GATE_UPSTREAM="$GATE_UPSTREAM" python3 -I "$GATE_BIN" --route "$ROUTE" --port-file "$PF" > /dev/null 2>&1 &
   else
-    printf '%s\n%s\n' "$TOKEN" "$KEY" | PATH="$BOOT_PATH" python3 -I "$GATE_BIN" --route "$ROUTE" --port-file "$PF" > /dev/null 2>&1 &
+    printf '%s\n%s\n' "$TOKEN" "$KEY" | PATH="${BOOT_PATH:-$PATH}" python3 -I "$GATE_BIN" --route "$ROUTE" --port-file "$PF" > /dev/null 2>&1 &
   fi
   KEY=""
   for _ in $(seq 1 50); do [ -s "$PF" ] && break; sleep 0.1; done
@@ -468,9 +469,10 @@ case "$CMD" in
       [ -z "$ROUTE" ] || [[ "$ROUTE" =~ ^(anthropic|openai|deepinfra|zai|zai-coding|zai-coding-cn|deepseek|openrouter)$ ]] || bad "that route"
       [ -z "$ALSO" ] || [[ "$ALSO" =~ ^[a-z]+:[a-z]+(:[A-Za-z0-9_-]*(:[A-Za-z0-9._:/-]*)?)?(,[a-z]+:[a-z]+(:[A-Za-z0-9_-]*(:[A-Za-z0-9._:/-]*)?)?)*$ ]] || bad "those agents"
       [[ "$LABEL" =~ ^[A-Za-z0-9._-]{1,30}$ ]] || bad "that label"
-      # An absolute .json path: /... as everywhere, or on Windows a drive's C:/... (the same file, named as its Python runner says it).
-      [ -z "$OCC" ] || [[ "$OCC" =~ ^(/[A-Za-z0-9._/\ -]+|[A-Za-z]:/[A-Za-z0-9._/\ -]+)\.json$ ]] || bad "that OpenCode config"
-      [ -z "$DSHP" ] || [[ "$DSHP" =~ ^(/[A-Za-z0-9._/\ -]+|[A-Za-z]:/[A-Za-z0-9._/\ -]+)\.json$ ]] || bad "that DeepSeek Harness patch"
+      # An absolute .json path: /... everywhere, and on Windows alone a drive's C:/... too (elsewhere that is a relative path).
+      local_path() { [[ "$1" =~ ^/[A-Za-z0-9._/\ -]+\.json$ ]] || { [ -n "$ON_WINDOWS" ] && [[ "$1" =~ ^[A-Za-z]:/[A-Za-z0-9._/\ -]+\.json$ ]]; }; }
+      [ -z "$OCC" ] || local_path "$OCC" || bad "that OpenCode config"
+      [ -z "$DSHP" ] || local_path "$DSHP" || bad "that DeepSeek Harness patch"
       case "$KIND" in
         claude) [ "$ID" != - ] || bad "Claude Code runs on an account" ;;
         codex) [ "$ID" != - ] || bad "Codex runs on an account" ;;

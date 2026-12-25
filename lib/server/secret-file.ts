@@ -27,11 +27,11 @@ const SERVICE = "Bops Vault";
  */
 const keyAccount = () => process.env.BOPS_TEST_SECRET_KEY_ACCOUNT?.trim() || "bops-file-key";
 /**
- * The sealed secrets. Tests that run app side by side (the two-person stack) name a folder of each
- * app's own in BOPS_TEST_KEYCHAIN - the Mac's fake Keychain's folder, which holds the vault file here,
- * so one app's secrets are never another's. A real run keeps .data.
+ * The sealed secrets. Tests that run two apps side by side (scripts/dev-two-person.mjs) name a folder of each app's
+ * own in BOPS_TEST_KEYCHAIN, together with a scratch key account, so one app's secrets are never another's. Without
+ * both of them it is .data: a real run's vault never moves, and never opens with a test's key.
  */
-const file = () => join(process.env.BOPS_TEST_KEYCHAIN?.trim() || dataRoot(), "secrets.enc.json");
+const file = () => join((process.env.BOPS_TEST_SECRET_KEY_ACCOUNT?.trim() && process.env.BOPS_TEST_KEYCHAIN?.trim()) || dataRoot(), "secrets.enc.json");
 
 type Sealed = { iv: string; tag: string; data: string };
 let cache: Record<string, Sealed> | undefined;

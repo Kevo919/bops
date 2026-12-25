@@ -125,6 +125,8 @@ jobs:
         run: node --conditions=react-server scripts/test-provider-accounts.mjs
       - name: Look permission and sanitizer tests
         run: node --conditions=react-server scripts/test-look.mjs
+      - name: Programs in a skill's folder wait for approval, marked executable or not
+        run: node --experimental-strip-types --no-warnings scripts/test-program-files.mjs
       - name: Repo recipe tests
         run: node scripts/test-repo-recipes.mjs
       - name: Bot SOUL.md and MEMORY.md tests
