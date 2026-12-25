@@ -1,0 +1,14 @@
+test-pc-task-runner
+test-windows-ssh
+test-hosted-apps
+test-memory-categories
+test-preview-password
+test-file-change
+test-shared-skills
+test-bot-files
+test-attention
+test-thread-acts-parity
+test-ask-card-ui
+test-computer-summary-ui
+test-key-card-ui
+test-chat-switch-ui
