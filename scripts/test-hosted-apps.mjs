@@ -148,6 +148,7 @@ writeFileSync(
 import net from "node:net";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { standInProgram } from "./stand-in-program.mjs";
 const here = dirname(process.argv[1]);
 const a = process.argv.slice(2);
 appendFileSync(join(here, "ssh.log"), JSON.stringify({ pid: process.pid, argv: a }) + "\\n");
@@ -189,9 +190,8 @@ process.on("SIGINT", end);
 }
 `,
 );
-for (const name of ["ssh", "ssh-keygen"]) writeFileSync(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${join(bin, `${name}.mjs`)}" "$@"\n`, { mode: 0o755 });
-process.env.BOPS_SSH_BIN = join(bin, "ssh");
-process.env.BOPS_SSH_KEYGEN_BIN = join(bin, "ssh-keygen");
+process.env.BOPS_SSH_BIN = standInProgram(bin, "ssh", join(bin, "ssh.mjs"));
+process.env.BOPS_SSH_KEYGEN_BIN = standInProgram(bin, "ssh-keygen", join(bin, "ssh-keygen.mjs"));
 /** What the stand in ssh is told (ssh.json), and what the stand ins said (each a line). */
 const sshSays = (o) => writeFileSync(join(bin, "ssh.json"), JSON.stringify(o));
 const logLines = (name) => {
@@ -1367,7 +1367,10 @@ globalThis.__startSession = (o) => {
 
 let passed = 0;
 let failed = 0;
+/** What a bot's own Linux computer does: its runner takes a key only from a file nobody else can read, which Windows can't show. */
+const LINUX_PARTS = ["The commands work in a real shell", "A member's job on the app's own computer (appJob)", "A co-owner's jobs on the app's own computer", "A member's remove on the app's own computer", "On a bot's computer, what members see of its apps", "A computer's apps view carries its room"];
 async function check(name, fn) {
+  if (windows && LINUX_PARTS.some((x) => name.startsWith(x))) return console.log(`skip ${name.slice(0, 80)}… (a bot's Linux computer's part: tested on Linux)`);
   try {
     await fn();
     passed++;

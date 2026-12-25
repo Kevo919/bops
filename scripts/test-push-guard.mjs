@@ -305,7 +305,9 @@ try {
     writeFileSync(join(bin, "ssh"), `#!/bin/sh\n[ "$1" = -G ] || exit 255\ncase "$2" in github-orgo) echo "hostname ssh.github.com" ;; gitlab-work) echo "hostname gitlab.example.test" ;; *) echo "hostname $2" ;; esac\n`);
     chmodSync(join(bin, "ssh"), 0o755);
     const extra = { PATH: `${bin}${delimiter}${process.env.PATH}` };
-    for (const url of ["git@github-orgo:OrgoAI/bops.git", "ssh://git@ssh.github.com:443/OrgoAI/bops.git", "ssh://git@github.com/OrgoAI/bops", "https://x:y@GitHub.com:443/orgoai/BOPS.git/", "git@github.com:ava-lin/bops.git", "https://github.com/OrgoAI/bops-oss"])
+    // (On Windows git's own ssh comes first on the hook's PATH, so the stand-in can't say where an alias goes.)
+    const windows = process.platform === "win32";
+    for (const url of [...(windows ? [] : ["git@github-orgo:OrgoAI/bops.git"]), "ssh://git@ssh.github.com:443/OrgoAI/bops.git", "ssh://git@github.com/OrgoAI/bops", "https://x:y@GitHub.com:443/orgoai/BOPS.git/", "git@github.com:ava-lin/bops.git", "https://github.com/OrgoAI/bops-oss"])
       refused(push(priv, { url, extra }), priv);
     for (const url of ["git@gitlab-work:OrgoAI/bops.git", "git@github.com:OrgoAI/bops-secrets.git", "https://gitlab.example.test/OrgoAI/bops.git", "/tmp/OrgoAI/bops"]) assert.equal(push(priv, { url, extra }).code, 0, url);
   });

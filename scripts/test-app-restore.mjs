@@ -554,6 +554,8 @@ await check("A co-owner's restore: from the owner's Mac in their name, and as a 
   assert.equal(ingotFake.changesets[0].author.name, "Sam via Alex");
   assert.equal(mac.restored, ingotFake.changesets[0].id);
   // On its computer's runner (cloud/turns.ts takeAppJob): Ingot with the computer's token, its folder read and pulled there.
+  // (A runner is a bot's own Linux computer: it takes a key only from a file nobody else can read, which Windows can't show.)
+  if (process.platform === "win32") return console.log("     (not on Windows: its computer's half)");
   const RK = await import(pathToFileURL(`${root}/lib/server/runner-key.ts`).href);
   const keys = join(scratch, "co-owner-runner");
   const tokens = join(scratch, "co-owner-tokens");

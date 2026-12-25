@@ -10,16 +10,17 @@
 // Usage: node --conditions=react-server scripts/test-pc-task-runner.mjs
 //        (--conditions=react-server is needed: the server modules import "server-only")
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { standInProgram } from "./stand-in-program.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const tmp = mkdtempSync(join(tmpdir(), "bops-pc-runner-"));
+const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "bops-pc-runner-"))); // (Windows can give a short form: RUNNER~1.)
 const home = join(tmp, "home");
 const bin = join(tmp, "bin");
 mkdirSync(home, { recursive: true });
@@ -97,16 +98,8 @@ process.stdin.on("end", () => {
 });
 `,
 );
-if (windows) {
-  // Windows starts programs, not scripts: a small real one that runs the script with the same words, input and output.
-  const source = `using System; using System.Diagnostics;
-class P { static int Main() {
-  char q = (char)34; string c = Environment.CommandLine; int i = c[0] == q ? c.IndexOf(q, 1) + 1 : c.IndexOf(' '); if (i < 0) i = c.Length;
-  var s = new ProcessStartInfo(@"${process.execPath}", q + @"${fakeScript}" + q + c.Substring(i)); s.UseShellExecute = false;
-  var p = Process.Start(s); p.WaitForExit(); return p.ExitCode; } }`;
-  writeFileSync(join(bin, "claude.cs"), source);
-  execFileSync(join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -Path $env:FAKE_CS -OutputAssembly $env:FAKE_EXE -OutputType ConsoleApplication"], { env: { ...process.env, FAKE_CS: join(bin, "claude.cs"), FAKE_EXE: fake }, stdio: "inherit" });
-} else chmodSync(fake, 0o755);
+if (windows) standInProgram(bin, "claude", fakeScript);
+else chmodSync(fake, 0o755);
 /** Another copy of it, under its own name. */
 const fakeCopy = (name) => {
   const to = program(name);
