@@ -92,10 +92,19 @@ const windows = process.platform === "win32";
 const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 // A file URL for import specifiers, from this OS-path root.
 const fileUrl = (p) => pathToFileURL(join(root, p)).href;
+// The shell that plays the computer's own: on Windows, Linux's in WSL where it's set up, else the one Git brings.
+const gitTool = (...parts) => join(process.env.ProgramFiles || "C:\\Program Files", "Git", ...parts);
+const wsl = windows && spawnSync("wsl.exe", ["--exec", "true"], { timeout: 30_000 }).status === 0;
+const realShell = (input) =>
+  !windows
+    ? spawnSync("bash", ["-c", input], { encoding: "utf8" })
+    : wsl
+      ? spawnSync("wsl.exe", ["--exec", "bash", "-s"], { input, encoding: "utf8" })
+      : spawnSync(gitTool("bin", "bash.exe"), ["-s"], { input, encoding: "utf8" });
 const shellPath = (p) => {
   if (!windows) return p;
-  const r = spawnSync("wsl.exe", ["--exec", "wslpath", "-u", p], { encoding: "utf8" });
-  assert.equal(r.status, 0, "Windows shell fixture requires existing WSL with wslpath");
+  const r = wsl ? spawnSync("wsl.exe", ["--exec", "wslpath", "-u", p], { encoding: "utf8" }) : spawnSync(gitTool("usr", "bin", "cygpath.exe"), ["-u", p], { encoding: "utf8" });
+  assert.equal(r.status, 0, "the shell knows where this folder is");
   return r.stdout.trim();
 };
 const privateAcl = (path) => {
@@ -560,7 +569,7 @@ function bash(id, command) {
     const home = shellPath(sshFiles(c));
     c.sshKeyRuns = (c.sshKeyRuns ?? 0) + 1;
     const moved = command.replaceAll("/root/.ssh", `${home}/root/.ssh`).replaceAll("/etc/ssh", `${home}/etc/ssh`);
-    const r = windows ? spawnSync("wsl.exe", ["--exec", "bash", "-s"], {input:moved,encoding:"utf8"}) : spawnSync("bash", ["-c", moved], { encoding: "utf8" });
+    const r = realShell(moved);
     return { output: r.stdout + r.stderr, exit_code: r.status };
   }
   const local = c && localFake(c, command);
