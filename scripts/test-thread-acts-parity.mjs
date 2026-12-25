@@ -20,7 +20,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|OPENAI|AGENTPHONE|AGENTMAIL|HONCHO|COMPOSIO|TYPESAFE|TWILIO|ORGO|CODEX)_/.test(k)) delete process.env[k];
 process.env.BOPS_SELF_HOSTED = "1";
@@ -28,7 +28,8 @@ process.env.BOPS_ORGO_ORIGIN = "https://orgo.test";
 process.env.BOPS_RESPONSES_WS = "0";
 // A build with brains (lib/types.ts BRAINS_ON): the cloud takes a thread whose brain ran as from one.
 process.env.NEXT_PUBLIC_BOPS_BRAINS = "1";
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 const STAND_INS = new Set(["mac", "relay", "desktop", "mirror"]);
 registerHooks({
   resolve(specifier, context, next) {
@@ -64,15 +65,15 @@ globalThis.fetch = async (input, init = {}) => {
   return new Response(JSON.stringify({ id: "c-max", status: "running" }), { status: 200, headers: { "content-type": "application/json" } });
 };
 
-const L = await import(`${root}/lib/types.ts`);
-const S = await import(`${root}/lib/server/store.ts`);
-const X = await import(`${root}/lib/server/sessions.ts`);
-const P = await import(`${root}/lib/server/permission.ts`);
-const CLI = await import(`${root}/lib/server/cli-agents.ts`);
-const RT = await import(`${root}/lib/server/routing.ts`);
-const H = await import(`${root}/lib/server/hosted-apps.ts`);
-const T = await import(`${root}/cloud/thread-acts.ts`);
-const { deviceIdOf } = await import(`${root}/cloud/device.ts`);
+const L = await import(`${rootUrl}/lib/types.ts`);
+const S = await import(`${rootUrl}/lib/server/store.ts`);
+const X = await import(`${rootUrl}/lib/server/sessions.ts`);
+const P = await import(`${rootUrl}/lib/server/permission.ts`);
+const CLI = await import(`${rootUrl}/lib/server/cli-agents.ts`);
+const RT = await import(`${rootUrl}/lib/server/routing.ts`);
+const H = await import(`${rootUrl}/lib/server/hosted-apps.ts`);
+const T = await import(`${rootUrl}/cloud/thread-acts.ts`);
+const { deviceIdOf } = await import(`${rootUrl}/cloud/device.ts`);
 
 let passed = 0;
 let failed = 0;

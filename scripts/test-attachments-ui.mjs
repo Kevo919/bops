@@ -14,7 +14,8 @@ import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -83,7 +84,7 @@ globalThis.XMLHttpRequest = FakeXHR;
 
 const { renderToStaticMarkup } = await import("react-dom/server");
 const { createElement: h } = await import("react");
-const { AttachmentTray, attachKind, MessageFiles, ScreenDrops, sendFile, STOPPED } = await import(`${root}/components/app/attachments.tsx`);
+const { AttachmentTray, attachKind, MessageFiles, ScreenDrops, sendFile, STOPPED } = await import(`${rootUrl}/components/app/attachments.tsx`);
 
 let passed = 0;
 let failed = 0;
@@ -227,7 +228,7 @@ await check("a shared workspace: files for an Admin, sent with their message; wh
   assert.match(computer, /function SharedScreen[\s\S]*?const screenDrop = useScreenDrop\(b\.id\);[\s\S]*?\{\.\.\.screenDrop\.dropProps\}/, "a drop on the screen an Admin sees");
   // The window's guard (on while a shared workspace is open) holds the upload too, which XMLHttpRequest sends: it lets
   // this one through (the route asks Bops Cloud), never a picture for the model (it would stay on this Mac).
-  const { sendRefused, viewOnly } = await import(`${root}/components/app/view-only.ts`);
+  const { sendRefused, viewOnly } = await import(`${rootUrl}/components/app/view-only.ts`);
   viewOnly("You're in Alex's workspace.");
   xhrs.length = 0;
   answer = { status: 200, body: { file: PLAN } };

@@ -9,9 +9,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 // What desktop.ts talks to besides the pages: Jev (decide), Orgo, the screens and the state. Each export does nothing here.
 const STAND_INS = new Set(["decide", "orgo", "screens", "store"]);
 registerHooks({
@@ -37,7 +38,7 @@ registerHooks({
   },
 });
 
-const D = await import(`${root}/lib/server/desktop.ts`);
+const D = await import(`${rootUrl}/lib/server/desktop.ts`);
 
 let passed = 0;
 const test = (name, f) => {

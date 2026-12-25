@@ -14,10 +14,11 @@ import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|ORGO)_/.test(k)) delete process.env[k];
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 const scratch = mkdtempSync(join(tmpdir(), "bops-runner-ingot-"));
 process.chdir(scratch);
 process.env.HOME = scratch;
@@ -107,7 +108,7 @@ async function check(name, fn) {
   }
 }
 
-const I = await import(`${root}/lib/server/ingot.ts`);
+const I = await import(`${rootUrl}/lib/server/ingot.ts`);
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 const configSum = sha(`${JSON.stringify({ url: process.env.BOPS_INGOT_URL })}\n`);
 const probeWith = (token) => [`INGOT_ARCH=amd64`, `INGOT_BIN=${"b".repeat(64)}`, `INGOT_CONFIG=${configSum}`, `INGOT_TOKEN_FILE=${token}`].join("\n");

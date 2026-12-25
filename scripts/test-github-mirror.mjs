@@ -12,10 +12,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { unfaked } from "./fake-exports.mjs";
 
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 const FAKES = { ingot: ["ingot"], keys: ["callKey", "KeysError", "keyProjectFor", "listKeys"], store: ["userDir"] };
 registerHooks({
   resolve(specifier, context, next) {
@@ -125,7 +126,7 @@ function makeGithub(files) {
       return await gh.raw(c);
     } catch (e) {
       // What keys.ts callKey does when the broker didn't answer.
-      throw new (await import(`${root}/lib/server/keys.ts`)).KeysError(`GitHub didn't answer (${e.message}).`, 502);
+      throw new (await import(`${rootUrl}/lib/server/keys.ts`)).KeysError(`GitHub didn't answer (${e.message}).`, 502);
     }
   };
   gh.raw = async ({ method, path, body, query }) => {
@@ -259,8 +260,8 @@ const reset = (ghFiles, igFiles) => {
   globalThis.__fake = { ingot: ig.api, callKey: (c) => gh.call(c), userDir: home };
 };
 reset({ a: "1" }, { a: "1" });
-const { mirrorPublish, mirrorPull, linkMirror, linkAndSay, keptPath, gitSha: ourGitSha, MirrorError, BLOB_MAX } = await import(`${root}/lib/server/github-mirror.ts`);
-const { cleanGithubMirror } = await import(`${root}/lib/hosted-apps.ts`);
+const { mirrorPublish, mirrorPull, linkMirror, linkAndSay, keptPath, gitSha: ourGitSha, MirrorError, BLOB_MAX } = await import(`${rootUrl}/lib/server/github-mirror.ts`);
+const { cleanGithubMirror } = await import(`${rootUrl}/lib/hosted-apps.ts`);
 
 // The BrandLord shape: the app is the formula/ folder; the rest of the repo is the server's and its secrets'.
 const GH0 = {
@@ -549,7 +550,7 @@ await check("on a bot's computer, the GitHub key its bot wasn't given (Orgo turn
   reset(GH0, IG0);
   const last = await link();
   const at = ig.change({ "lib/look.ts": "logo green" });
-  const { KeysError } = await import(`${root}/lib/server/keys.ts`);
+  const { KeysError } = await import(`${rootUrl}/lib/server/keys.ts`);
   const n = writes().length;
   const was = process.env.BOPS_RUNNER;
   process.env.BOPS_RUNNER = "1";

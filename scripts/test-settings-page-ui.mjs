@@ -1,4 +1,5 @@
-// Tests for Settings as a page in the main area, and for asking in place instead of over the app:
+
+// Tests for Settings as a page in the main area, and for asking in place instead of over the app:
 // - every place in Settings' nav (Account, Workspace with Team and the Org chart, Orgo team only) draws in the page's own
 //   content area, the nav staying put, and nothing opens a sheet, a dialog or an overlay over the page;
 // - Back (its heading) leaves it, a new asking goes to its place again (the footer's Logins, Team from your initials);
@@ -247,7 +248,7 @@ await test("a bot's menu: Phone and email opens its profile at its number and em
 
 
 await test("no small all-capitals, letter-spaced labels in the app's screens: labels are plain words", () => {
-  const dir = new URL("../components/app/", import.meta.url).pathname;
+  const dir = fileURLToPath(new URL("../components/app/", import.meta.url));
   // Kept on purpose: a one-letter tile (a workspace's initial), a calendar's day and month, a tiny "App" tag on a message.
   const kept = [/\{wsName\[0\]|\{w\.name\[0\]/, /DOW\[x\.dow\]|Now \{clockOf|month: "short"/, />App<\/span>/];
   const found = [];

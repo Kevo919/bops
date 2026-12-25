@@ -19,11 +19,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { unfaked } from "./fake-exports.mjs";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|ORGO)_/.test(k)) delete process.env[k];
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 
 const FAKES = {
   store: ["getState", "id", "bot", "chat", "react"],
@@ -151,8 +152,8 @@ globalThis.__bopsFilePut = async (url, body, size) => {
 const realNow = Date.now;
 Date.now = () => (world.now ?? realNow());
 
-const { addFile, addFileTo, addedFile, AddFileError, filesGoTo, claimScript, sharedTarget } = await import(`${root}/lib/server/bot-files.ts`);
-const { cleanFileName, fileSize, filesNote, isPicture } = await import(`${root}/lib/added-files.ts`);
+const { addFile, addFileTo, addedFile, AddFileError, filesGoTo, claimScript, sharedTarget } = await import(`${rootUrl}/lib/server/bot-files.ts`);
+const { cleanFileName, fileSize, filesNote, isPicture } = await import(`${rootUrl}/lib/added-files.ts`);
 
 const body = (text) => new Blob([text]).stream();
 const reset = () => {
@@ -459,9 +460,9 @@ await check("in a shared workspace, Orgo turning it down is a plain sentence, an
 /* ---------------- The routes ---------------- */
 
 const route = {
-  files: await import(`${root}/app/api/bots/files/route.ts`),
+  files: await import(`${rootUrl}/app/api/bots/files/route.ts`),
   messages: await import(pathToFileURL(`${root}/app/api/chats/[chatId]/messages/route.ts`).href),
-  shared: await import(`${root}/app/api/workspaces/shared/route.ts`),
+  shared: await import(`${rootUrl}/app/api/workspaces/shared/route.ts`),
 };
 const at = "http://127.0.0.1:3210";
 const upload = (q, text = "hello") =>

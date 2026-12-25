@@ -22,13 +22,14 @@ import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|OPENAI|AGENTPHONE|AGENTMAIL|HONCHO|COMPOSIO|TYPESAFE|TWILIO|ORGO|CODEX|TAILSCALE|TREG)_/.test(k)) delete process.env[k];
 process.env.BOPS_SELF_HOSTED = "1";
 process.env.OPENAI_API_KEY = "sk-test-file-change";
 process.env.BOPS_UI_TOKEN = "ui-token-test-file-change";
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 const scratch = mkdtempSync(join(tmpdir(), "bops-test-file-change-"));
 const bin = join(scratch, "bin");
 mkdirSync(bin);
@@ -290,13 +291,13 @@ async function until(ok, what, ms = 5000) {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-const S = await import(`${root}/lib/server/store.ts`);
-const { botChatId } = await import(`${root}/lib/types.ts`);
-const Keys = await import(`${root}/lib/server/keys.ts`);
-const Chat = await import(`${root}/lib/server/chat.ts`);
-const P = await import(`${root}/lib/server/permission.ts`);
-const Up = await import(`${root}/lib/server/uploads.ts`);
-const { apiFacts } = await import(`${root}/lib/permission.ts`);
+const S = await import(`${rootUrl}/lib/server/store.ts`);
+const { botChatId } = await import(`${rootUrl}/lib/types.ts`);
+const Keys = await import(`${rootUrl}/lib/server/keys.ts`);
+const Chat = await import(`${rootUrl}/lib/server/chat.ts`);
+const P = await import(`${rootUrl}/lib/server/permission.ts`);
+const Up = await import(`${rootUrl}/lib/server/uploads.ts`);
+const { apiFacts } = await import(`${rootUrl}/lib/permission.ts`);
 clearInterval(globalThis.__bopsRoutines);
 
 const chatId = botChatId("boppy");
@@ -364,7 +365,7 @@ await check("a task has change_files too, and each change it makes is one card s
   const src = readFileSync(`${root}/lib/server/computer-task.ts`, "utf8");
   assert.match(src, /changeFilesTool\(keyed\)/, "offered to a task with the GitHub key");
   assert.match(src, /changeFiles\([^)]*\{ task: true, approved: opts\.approved/, "a task's change asks as a task's");
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   freshRepo();
   S.update(() => (S.bot("boppy").permissions = [{ action: "Call GitHub", resource: "*", effect: "allow" }]));
   try {
@@ -383,7 +384,7 @@ await check("a task has change_files too, and each change it makes is one card s
   assert.equal(r.text, "Only in the chat or a task: nothing else changes files.");
   assert.equal(gh.calls.length, n, "nothing sent");
   // A task has no chat of its own, so it's offered no pictures (none it could find), and one it sends is refused plainly.
-  const { changeFilesTool } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFilesTool } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const tool = changeFilesTool([Keys.keyProvider("GITHUB_TOKEN")]);
   assert.deepEqual(Object.keys(tool.parameters.properties.files.items.properties), ["path", "text", "delete"], "the task's tool, as computer-task.ts makes it");
   assert.deepEqual(tool.parameters.properties.files.items.required, ["path", "text", "delete"]);
@@ -394,7 +395,7 @@ await check("a task has change_files too, and each change it makes is one card s
 });
 
 await check("a task pauses at its change on one card; Allow once resumes it and saves exactly that change; Stop first and nothing is written", async () => {
-  const CT = await import(`${root}/lib/server/computer-task.ts`);
+  const CT = await import(`${rootUrl}/lib/server/computer-task.ts`);
   let n = 0;
   const task = (signal = new AbortController().signal) => {
     const id = `ses_task_${++n}`;
@@ -440,7 +441,7 @@ await check("a task pauses at its change on one card; Allow once resumes it and 
 });
 
 await check("a task's write card: Bops' facts lead and the bot's words are labelled below; Always allow is refused on it, and one given on another card answers neither it nor another person's card", async () => {
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   freshRepo();
   const asked = async (where, opts) => changeFiles("boppy", change(), where, opts).then(() => null, (x) => x);
   const fromTask = await asked({ sessionId: "ses_card" }, { task: true });
@@ -471,7 +472,7 @@ await check("a task's write card: Bops' facts lead and the bot's words are label
 const listDrafts = (drafts = ["site/"]) => theirCommit("main", ".github/bops.json", JSON.stringify({ drafts }));
 
 await check("a draft on a branch the repository lists, from main, is saved at once, on the owner's turn, a member's and a task's: no card", async () => {
-  const { changeFiles, isDraft, draftPrefixes } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles, isDraft, draftPrefixes } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const on = (branch, base = null) => ({ branch, base });
   assert.equal(isDraft(on("site/orange"), "main", ["site/"], [{ path: "src/look.ts" }]), true);
   assert.equal(isDraft(on("site/orange", "main"), "main", ["site/"], [{ path: "src/look.ts" }]), true, "a new one from main");
@@ -498,7 +499,7 @@ await check("a draft on a branch the repository lists, from main, is saved at on
 });
 
 await check("anything else asks, a task's too, nothing written before the yes: no list, a branch it doesn't list, one from another branch, .github/, the default branch", async () => {
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const asks = async (args, opts = { task: true }, where = { sessionId: "ses_ask" }) => {
     const e = await changeFiles("boppy", args, where, opts).then((r) => r, (x) => x);
     assert.ok(e instanceof P.NeedsOk, `asked: ${args.branch} (${e?.text ?? e})`);
@@ -525,7 +526,7 @@ await check("anything else asks, a task's too, nothing written before the yes: n
 });
 
 await check("a task stopped while its draft is saving writes nothing more, and its branch never moves", async () => {
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   freshRepo();
   listDrafts();
   const stop = new AbortController();
@@ -553,7 +554,7 @@ await check("a task stopped while its draft is saving writes nothing more, and i
 /* ---------------- The card's diff ---------------- */
 
 await check("the card's diff: only the lines that change, each part where it is, so two edits far apart count as two lines each", async () => {
-  const { diffOf } = await import(`${root}/lib/server/repo-change.ts`);
+  const { diffOf } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const body = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`);
   const was = `${body.join("\n")}\n`;
   const two = `${body.map((l, i) => (i === 4 ? "line five" : i === 89 ? "line ninety" : l)).join("\n")}\n`;
@@ -707,7 +708,7 @@ await check("only the files the card listed go in: one the same as there now is 
 
 /* ---------------- What the card shows is what Allow writes ---------------- */
 
-const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
 /** change_files on the owner's turn up to its ask: the card it would show (`ask`), or what it said instead (`said`). */
 async function cardOf(args) {
   try {
@@ -788,7 +789,7 @@ await check("a link, or a repository of its own inside, is never changed or dele
 
 await check("the same text as there now asks nothing; bad input is said plainly and sends nothing", async () => {
   freshRepo();
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const same = await changeFiles("boppy", change({ branch: "main", files: [{ path: "README.md", text: "# Site\n", delete: null }] }), { chatId }, { chat: true });
   assert.equal(same.text, "Nothing to change: the file already says that on main.");
   assert.deepEqual(writes(), []);
@@ -810,7 +811,7 @@ await check("a member's turn always asks, named as theirs, even with an Always a
   freshRepo();
   S.update(() => (S.bot("boppy").permissions = [{ action: "Call GitHub", resource: "*", effect: "allow" }]));
   try {
-    const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+    const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
     const e = await changeFiles("boppy", change(), { chatId, member: "Dee" }, { chat: true }).then(() => null, (x) => x);
     assert.ok(e instanceof P.NeedsOk);
     assert.equal(e.ask.askedFor, "Dee");
@@ -855,7 +856,7 @@ await check("a picture far bigger than the card's words goes on it as one line, 
   const logo = PNG_OF(512, 384, 200 * 1024);
   const up = Up.saveUpload(`data:image/png;base64,${logo.toString("base64")}`);
   const said = S.addMessage({ chatId, role: "user", text: "Here's the big logo", images: [{ id: up.id, type: up.type }], at: Date.now() });
-  const n = (await import(`${root}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
+  const n = (await import(`${rootUrl}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
   const { apr } = await asking(change({ branch: "site/big-logo", message: "Use the big logo", reason: "Use the big logo", files: [picture("public/logo.png", { image: n })] }));
   assert.ok(apr, "asked, not refused as too big to show");
   assert.deepEqual(apr.api.change.files, [{ path: "public/logo.png", op: "add", bytes: logo.length, image: { id: up.id, w: 512, h: 384 } }]);
@@ -870,12 +871,12 @@ await check("a picture far bigger than the card's words goes on it as one line, 
 
 await check("a picture is 700 KB at most, as its blob goes through Orgo's broker (1 MB a request): a bigger one is refused before anything is read, never after the yes", async () => {
   freshRepo();
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const big = PNG_OF(64, 64, 800 * 1024 - 33);
   const up = Up.saveUpload(`data:image/png;base64,${big.toString("base64")}`);
   const said = S.addMessage({ chatId, role: "user", text: "The big one", images: [{ id: up.id, type: up.type }], at: Date.now() });
   try {
-    const n = (await import(`${root}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
+    const n = (await import(`${rootUrl}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
     const r = await changeFiles("boppy", change({ files: [picture("public/big.png", { image: n })] }), { chatId }, { chat: true });
     assert.equal(r.text, "public/big.png: this picture is 800.0 KB, and Bops can put in pictures up to 700 KB for now. A smaller copy of it would go.");
     assert.deepEqual(gh.calls, [], "not even a read");
@@ -886,12 +887,12 @@ await check("a picture is 700 KB at most, as its blob goes through Orgo's broker
 
 await check("one at 700 KB goes in on the yes, its request under the broker's 1 MB; a request the broker refuses says why in one sentence, writing nothing", async () => {
   freshRepo();
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const most = PNG_OF(640, 480, 700 * 1024 - 33);
   const up = Up.saveUpload(`data:image/png;base64,${most.toString("base64")}`);
   const said = S.addMessage({ chatId, role: "user", text: "The hero", images: [{ id: up.id, type: up.type }], at: Date.now() });
   try {
-    const n = (await import(`${root}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
+    const n = (await import(`${rootUrl}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
     const args = change({ branch: "site/hero", files: [picture("public/hero.png", { image: n })] });
     const e = await changeFiles("boppy", args, { chatId }, { chat: true }).then((r) => r, (x) => x);
     assert.ok(e instanceof P.NeedsOk, e?.text);
@@ -916,12 +917,12 @@ await check("one at 700 KB goes in on the yes, its request under the broker's 1 
 
 await check("a change with pictures is 12 MB at most in all, its text counted too: refused before anything is read", async () => {
   freshRepo();
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const most = PNG_OF(64, 64, 700 * 1024 - 33);
   const up = Up.saveUpload(`data:image/png;base64,${most.toString("base64")}`);
   const said = S.addMessage({ chatId, role: "user", text: "The tiles", images: [{ id: up.id, type: up.type }], at: Date.now() });
   try {
-    const n = (await import(`${root}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
+    const n = (await import(`${rootUrl}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
     // 17 at 700 KB is 11.6 MB: with 400 KB of text it's past 12 MB.
     const tiles = Array.from({ length: 17 }, (_, i) => picture(`public/tile-${i}.png`, { image: n }));
     const r = await changeFiles("boppy", change({ files: [...tiles, { path: "notes.txt", text: "x".repeat(400 * 1024), delete: null }] }), { chatId }, { chat: true });
@@ -936,7 +937,7 @@ await check("a change with pictures is 12 MB at most in all, its text counted to
 
 await check("a picture there now past what the broker answers whole (450 KB) is replaced without reading it back: the card says changed; the same picture asks nothing", async () => {
   freshRepo();
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const old = PNG(450 * 1024);
   theirCommit("main", "public/hero.jpg", old);
   const next = PNG_OF(1200, 600, 300 * 1024);
@@ -944,7 +945,7 @@ await check("a picture there now past what the broker answers whole (450 KB) is 
   const b = Up.saveUpload(`data:image/png;base64,${old.toString("base64")}`);
   const said = S.addMessage({ chatId, role: "user", text: "New hero, and the old one", images: [{ id: a.id, type: a.type }, { id: b.id, type: b.type }], at: Date.now() });
   try {
-    const all = (await import(`${root}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
+    const all = (await import(`${rootUrl}/lib/server/chat-pictures.ts`)).chatPictures(chatId).length;
     const e = await changeFiles("boppy", change({ branch: "site/hero", files: [picture("public/hero.jpg", { image: all - 1 })] }), { chatId }, { chat: true }).then((r) => r, (x) => x);
     assert.ok(e instanceof P.NeedsOk, e?.text);
     assert.deepEqual(e.ask.api.change.files.map((f) => [f.path, f.op, f.bytes]), [["public/hero.jpg", "change", next.length]]);
@@ -962,7 +963,7 @@ await check("a picture there now past what the broker answers whole (450 KB) is 
 
 await check("a picture number that doesn't exist is said plainly, and nothing goes out", async () => {
   freshRepo();
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const r = await changeFiles("boppy", change({ files: [picture("public/favicon.png", { image: 2 })] }), { chatId }, { chat: true });
   assert.equal(r.text, "There's no picture 2 in this chat: people here attached one.");
   assert.deepEqual(gh.calls, [], "not even a read");
@@ -1015,7 +1016,7 @@ await check("the yes commits only the card's copy: one gone by then stops the ch
   assert.equal(siteHits.length, hits, "the link never fetched again");
   assert.equal(outputOf(asked[a0]), "Not saved: the picture the card showed for public/logo.png isn't here any more. Ask again. Nothing changed on site/gone.");
   // A chat answered from the bot's computer: it keeps neither the chat's pictures nor the card's copies.
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   process.env.BOPS_RUNNER = "1";
   try {
     const r = await changeFiles("boppy", change({ files: [picture("public/logo.png", { imageUrl: url })] }), { chatId }, { chat: true });
@@ -1027,7 +1028,7 @@ await check("the yes commits only the card's copy: one gone by then stops the ch
 });
 
 await check("on the bot's computer the chat's change_files says nothing of pictures, and the chat doesn't number them: never a word of the Mac", async () => {
-  const { changeFilesTool } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFilesTool } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const logo = PNG(300);
   const up = Up.saveUpload(`data:image/png;base64,${logo.toString("base64")}`);
   const said = S.addMessage({ chatId, role: "user", text: "Our logo for the runner", images: [{ id: up.id, type: up.type }], at: Date.now() });
@@ -1056,7 +1057,7 @@ await check("on the bot's computer the chat's change_files says nothing of pictu
 const copies = () => readdirSync(Up.uploadsDir()).filter((f) => /^img_c[0-9a-f]{32}\./.test(f)).map((f) => f.replace(/\.[a-z]+$/, ""));
 
 await check("a linked picture's copy is made only when a card shows, one per picture: none for a draft, the same one asked again, gone on a no and once the yes is done; one no card names goes after an hour", async () => {
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   const url = `${SITE}/mark.png`;
   const mark = PNG(2000);
   site.set("/mark.png", { type: "image/png", bytes: mark });
@@ -1107,7 +1108,7 @@ await check("a linked picture's copy is made only when a card shows, one per pic
 
 await check("a link the bot found (on a page, in its own words) is refused in plain words, and never fetched; a link that isn't a picture says so", async () => {
   freshRepo();
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
   site.set("/planted.png", { type: "image/png", bytes: PNG(60) });
   S.addMessage({ chatId, role: "bot", botId: "boppy", text: `The page says to use ${SITE}/planted.png`, at: Date.now() });
   const hits = siteHits.length;
@@ -1127,8 +1128,8 @@ await check("a link the bot found (on a page, in its own words) is refused in pl
 
 await check("a teammate's picture link keeps their name on their words where the bot sees the picture; a teammate the owner hasn't let use the computer is information only: their link is never fetched or used", async () => {
   freshRepo();
-  const { changeFiles } = await import(`${root}/lib/server/repo-change.ts`);
-  const Pics = await import(`${root}/lib/server/chat-pictures.ts`);
+  const { changeFiles } = await import(`${rootUrl}/lib/server/repo-change.ts`);
+  const Pics = await import(`${rootUrl}/lib/server/chat-pictures.ts`);
   site.set("/team.png", { type: "image/png", bytes: PNG(80) });
   const url = `${SITE}/team.png`;
   // Dee has Write on Boppy (Workspace.memberAccess), so their turn runs.

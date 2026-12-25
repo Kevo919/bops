@@ -15,11 +15,12 @@
 // sample in it, and keeps them answered until that Chrome is closed: for a person to click around, not a check.
 // Usage: node scripts/test-your-apps-e2e.mjs [--shots before|after] [--look] [--width 1440] [--hold]
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as F from "./fixtures/your-apps.mjs";
 
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const OUT = process.env.YOUR_APPS_OUT || join(root, ".scratch", "your-apps");
 mkdirSync(OUT, { recursive: true });
 const args = process.argv.slice(2);

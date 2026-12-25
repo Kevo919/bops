@@ -14,10 +14,11 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 // The signed-in person and where Bops Cloud is: stand-ins for what the app's server reads from its store and Keychain.
 const STUBS = {
   "server-only": "export {}",
@@ -38,7 +39,7 @@ registerHooks({
 });
 /** A fresh copy of the module (its sockets and "by POST for a while" are per process), with its timing as given. */
 const fresh = async (n, timing = {}) => {
-  const v = await import(`${root}/lib/server/browser-view.ts?${n}`);
+  const v = await import(`${rootUrl}/lib/server/browser-view.ts?${n}`);
   Object.assign(v.browserViewForTests?.timing ?? {}, timing);
   return v;
 };

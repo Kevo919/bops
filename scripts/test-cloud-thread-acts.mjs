@@ -8,9 +8,11 @@
 // answers, Always allow saving a rule. The state is made up; nothing reads a file or the network.
 // Usage: node scripts/test-cloud-thread-acts.mjs
 import assert from "node:assert/strict";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
-const T = await import(`${root}/cloud/thread-acts.ts`);
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
+const T = await import(`${rootUrl}/cloud/thread-acts.ts`);
 
 let passed = 0;
 let failed = 0;

@@ -26,12 +26,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|OPENAI|AGENTPHONE|AGENTMAIL|HONCHO|COMPOSIO|TYPESAFE|TWILIO|ORGO|CODEX)_/.test(k)) delete process.env[k];
 process.env.BOPS_SELF_HOSTED = "1";
 process.env.BOPS_ORGO_ORIGIN = "https://orgo.test";
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 const STAND_INS = new Set(["mac", "relay", "desktop", "mirror"]);
 registerHooks({
   resolve(specifier, context, next) {
@@ -62,11 +63,11 @@ globalThis.bopsOrgoKey = "sk_test_change_apply";
 // Nothing the routes start on the side (a rename's inbox, a line's voice, Orgo's routines) reaches anything.
 globalThis.fetch = async () => new Response(JSON.stringify({ error: "Not here" }), { status: 404, headers: { "content-type": "application/json" } });
 
-const S = await import(`${root}/lib/server/store.ts`);
-const CA = await import(`${root}/lib/server/change-acts.ts`);
-const A = await import(`${root}/cloud/change-apply.ts`);
-const { groupKeyOf } = await import(`${root}/cloud/group-key.ts`);
-const { THIS_WS } = await import(`${root}/cloud/change-routes.ts`);
+const S = await import(`${rootUrl}/lib/server/store.ts`);
+const CA = await import(`${rootUrl}/lib/server/change-acts.ts`);
+const A = await import(`${rootUrl}/cloud/change-apply.ts`);
+const { groupKeyOf } = await import(`${rootUrl}/cloud/group-key.ts`);
+const { THIS_WS } = await import(`${rootUrl}/cloud/change-routes.ts`);
 
 let passed = 0;
 let failed = 0;
@@ -328,7 +329,7 @@ await test("with the owner's Mac closed, a new name or call voice says what foll
 });
 
 await test("a co-owner's pick of what Bops agent thinks with: the app's own models, kept and said alike on both; another agent's is the owner's route's alone", async () => {
-  const { MODELS } = await import(`${root}/lib/agents.ts`);
+  const { MODELS } = await import(`${rootUrl}/lib/agents.ts`);
   assert.deepEqual([...A.BOPS_MODELS], MODELS.filter((m) => m.kind === "bops").map((m) => m.id), "the cloud's list is the app's");
   const aiCall = (body) => ({ method: "POST", path: "/api/bots/ai", body: { botId: "max", op: "update", agentId: "bops", ...body } });
   for (const [key, model] of [

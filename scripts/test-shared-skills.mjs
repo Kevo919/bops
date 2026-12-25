@@ -15,13 +15,14 @@ import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|OPENAI|AGENTPHONE|AGENTMAIL|HONCHO|COMPOSIO|TYPESAFE|TWILIO|ORGO|CODEX|TAILSCALE|TREG)_/.test(k)) delete process.env[k];
 process.env.BOPS_SELF_HOSTED = "1";
 const UI = "ui-token-test-shared-skills";
 process.env.BOPS_UI_TOKEN = UI;
-const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const rootUrl = pathToFileURL(root).href;
 const scratch = mkdtempSync(join(tmpdir(), "bops-test-shared-skills-"));
 const bin = join(scratch, "bin");
 mkdirSync(bin);
@@ -196,10 +197,10 @@ async function check(name, fn) {
 /** Everything a person could read, checked for dashes and Orbit at the end. */
 const said = [];
 
-const S = await import(`${root}/lib/server/store.ts`);
-const W = await import(`${root}/lib/server/workspace-skills.ts`);
-const SS = await import(`${root}/lib/server/shared-skills.ts`);
-const Route = await import(`${root}/app/api/skills/route.ts`);
+const S = await import(`${rootUrl}/lib/server/store.ts`);
+const W = await import(`${rootUrl}/lib/server/workspace-skills.ts`);
+const SS = await import(`${rootUrl}/lib/server/shared-skills.ts`);
+const Route = await import(`${rootUrl}/app/api/skills/route.ts`);
 const route = async (body, method = "POST", { window = true } = {}) => {
   const res = await Route[method](
     new Request(`http://localhost:3210/api/skills${method === "GET" ? (body ?? "") : ""}`, { method, headers: { "content-type": "application/json", ...(window ? { "x-bops-window": UI } : {}) }, ...(method === "GET" ? {} : { body: JSON.stringify(body) }) }),
