@@ -913,7 +913,7 @@ async function setupGithub(o: { runner?: string | null; keyed?: boolean; mac?: s
   await macSaid(owner, o.mac ?? GITHUB_ACTS_MIN_VERSION);
   return { owner, admin, sam, ivy, project, desktop, device: deviceIdOf(owner, desktop) };
 }
-const pendingFor = async (owner: string) => (await query<{ payload: MemberActPayload }>("SELECT payload FROM bops.cloud_pending WHERE user_id = $1 AND kind = 'member'", [owner])).rows.map((r) => r.payload);
+const pendingFor = async (owner: string) => (await query<{ payload: MemberActPayload }>("SELECT payload FROM bops.cloud_pending WHERE user_id = $1 AND kind = 'member' ORDER BY id", [owner])).rows.map((r) => r.payload);
 
 test("an Admin's Bring in with the owner's Mac shut: owed to the app's own computer as a job (nothing waits for the Mac), Your Apps shows it going, the runner claims it with the job and its result is kept on the app", async (t) => {
   const s = await setupGithub();

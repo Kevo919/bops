@@ -1,1 +1,2 @@
-test-hosted-apps
+test-browser-tab-e2e
+test-site

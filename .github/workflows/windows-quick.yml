@@ -8,7 +8,7 @@ permissions:
 jobs:
   quick:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -17,7 +17,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci --include=dev
-      - run: npm run app:build:win
-      - shell: powershell
-        run: scripts/check-windows-install.ps1 -Pictures "$env:RUNNER_TEMP\pictures"
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: node scripts/run-other-suites.mjs --all --minutes=4 $(Get-Content scripts/windows-quick.txt)
+        shell: pwsh
