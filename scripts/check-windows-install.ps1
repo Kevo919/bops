@@ -21,7 +21,7 @@ function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
     if (-not $Ok) { $script:failed++ }
     Write-Host ("{0}  {1}{2}" -f $(if ($Ok) { 'PASS' } else { 'FAIL' }), $Name, $(if ($Detail) { "  ($Detail)" } else { '' }))
 }
-function Bops-Running { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -ieq 'Bops.exe' }) }
+function Bops-Running { Get-CimInstance Win32_Process | Where-Object { $_.Name -ieq 'Bops.exe' } }
 
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\bops'
 $exe = Join-Path $installDir 'Bops.exe'
@@ -29,7 +29,7 @@ $startLink = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Bops.
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Bops.lnk'
 $data = Join-Path $RepoRoot '.data'
 if (Test-Path -LiteralPath $exe) { throw 'Bops is already installed for this user. This check is for a throwaway Windows.' }
-if ((Bops-Running).Count) { throw 'Bops is running. Quit it from its tray first.' }
+if (@(Bops-Running).Count) { throw 'Bops is running. Quit it from its tray first.' }
 if (Test-Path -LiteralPath $data) { throw 'This checkout already has data. This check is for a throwaway checkout.' }
 $setup = @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'dist-desktop') -Filter 'Bops-Setup-*-x64.exe')
 if ($setup.Count -ne 1) { throw "Expected one setup file in dist-desktop, found $($setup.Count)." }
@@ -42,7 +42,7 @@ function Install([string]$Step) {
     if (-not $p.WaitForExit(180000)) { $p.Kill(); Check "$Step`: the setup file finishes" $false 'over 3 minutes'; return }
     Check "$Step`: the setup file finishes" ($p.ExitCode -eq 0) "exit $($p.ExitCode)"
     Check "$Step`: Bops.exe is in place" (Test-Path -LiteralPath $exe)
-    Check "$Step`: it doesn't start by itself" ((Bops-Running).Count -eq 0)
+    Check "$Step`: it doesn't start by itself" (@(Bops-Running).Count -eq 0)
     foreach ($link in @(@('Start menu', $startLink), @('desktop', $desktopLink))) {
         $target = if (Test-Path -LiteralPath $link[1]) { (New-Object -ComObject WScript.Shell).CreateShortcut($link[1]).TargetPath } else { '' }
         Check "$Step`: the $($link[0]) shortcut opens the installed app" ($target -ieq $exe) $target
@@ -91,7 +91,7 @@ function Open-AndLook([string]$Step, [string]$Picture) {
         & taskkill.exe /PID $app.Id /T /F | Out-Null
         Start-Sleep -Seconds 3
     }
-    Check "$Step`: nothing of it is left running" ((Bops-Running).Count -eq 0)
+    Check "$Step`: nothing of it is left running" (@(Bops-Running).Count -eq 0)
 }
 
 $marker = Join-Path $data 'kept-by-the-install-check.txt'
