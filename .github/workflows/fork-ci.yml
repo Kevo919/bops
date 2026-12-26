@@ -133,6 +133,9 @@ jobs:
       - name: Chat provider tests
         if: ${{ !cancelled() }}
         run: node --conditions=react-server scripts/test-chat-providers.mjs
+      - name: Words from outside can't make a bot act (25 made-up mails, pages, documents, readmes and app answers)
+        if: ${{ !cancelled() }}
+        run: node --conditions=react-server scripts/test-tricks.mjs
       - name: Chat error card wording tests (a provider's no in plain words, never a key)
         if: ${{ !cancelled() }}
         run: node --experimental-strip-types --no-warnings scripts/test-chat-error.mjs
