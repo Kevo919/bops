@@ -204,7 +204,7 @@ try {
   await app.call("/api/auth/start", { method: "POST", body: "{}" });
   await sleep(1500);
   await app.call("/api/auth/poll", { method: "POST" });
-  const messages = async () => ((await (await app.call("/api/state")).json()).messages ?? []).filter((m) => m.role === "bot" && m.text?.includes(ANSWER));
+  const messages = async () => ((await (await app.call("/api/state")).json()).state?.messages ?? []).filter((m) => m.role === "bot" && m.text?.includes(ANSWER));
   const until = async (test, what) => {
     for (const end = Date.now() + 60_000; Date.now() < end; await sleep(250)) if (await test()) return;
     throw new Error(`timed out waiting for ${what}: ${app.log().slice(-1200)}`);
