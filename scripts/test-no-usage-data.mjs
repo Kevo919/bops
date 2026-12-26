@@ -33,6 +33,7 @@ const MAKER = /(^|\.)(posthog\.com|sentry\.io|segment\.(io|com)|mixpanel\.com|am
 const KNOWN = [
   [/^www\.orgo\.ai$/, "Orgo, which runs the bots' computers and the sign in"],
   [/^bops\.orgo\.ai$/, "Bops Cloud, asked only when Bops isn't self-hosted"],
+  [/^logos\.composio\.dev$/, "the pictures of the apps you can connect"],
   [/^registry\.npmjs\.org$/, "the newest version of the agents you run (Claude Code, Codex)"],
 ];
 const local = (h) => !h || h === "localhost" || h === "::1" || h === "0.0.0.0" || /^127\./.test(h);
@@ -56,6 +57,8 @@ const orgo = createServer((req, res) => {
   req.on("end", () => {
     const p = (req.url ?? "").split("?")[0];
     if (p === "/api/user/profile") return j({ id: "u_quiet", email: "ava@example.test", full_name: "Ava Reed" });
+    if (p === "/api/cli/auth/start") return j({ device_code: "dev_fake", user_code: "ABCD-EFGH", verification_uri: "http://127.0.0.1/cli/approve", interval_seconds: 1, expires_in_seconds: 600 });
+    if (p === "/api/cli/auth/poll") return j({ status: "approved", api_key: "sk_orgo_fake_quiet", user: { id: "u_quiet", email: "ava@example.test" } });
     if (p === "/api/secrets" && req.method === "GET") return j({ secrets: [] });
     if (p === "/api/workspaces") return j([]);
     if (/computers|projects/.test(p) && req.method === "GET") return j({ computers: [], projects: [] });
@@ -196,6 +199,10 @@ let app;
 try {
   // ---- self-hosted, in use ------------------------------------------------------------------------------------------
   app = await start({ BOPS_SELF_HOSTED: "1", ORGO_API_KEY: "sk_orgo_fake_quiet", BOPS_ORGO_ORIGIN: `http://127.0.0.1:${orgoPort}`, OLLAMA_BASE_URL: `http://127.0.0.1:${modelPort}/v1` }, STATE);
+  // Signed in, as the window does it (the made-up Orgo approves at once): the owner's own bots, chats and routines load.
+  await app.call("/api/auth/start", { method: "POST", body: "{}" });
+  await sleep(1500);
+  await app.call("/api/auth/poll", { method: "POST" });
   const messages = async () => ((await (await app.call("/api/state")).json()).messages ?? []).filter((m) => m.role === "bot" && m.text?.includes(ANSWER));
   const until = async (test, what) => {
     for (const end = Date.now() + 60_000; Date.now() < end; await sleep(250)) if (await test()) return;
