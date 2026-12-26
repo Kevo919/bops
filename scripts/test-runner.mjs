@@ -2245,7 +2245,8 @@ await check("a runner runs a reminder or a chat run only where its home is its c
   globalThis.__fake.chat.backgroundTurn = async (botId, o) => (turns.push(o.routineId), { text: "Two new emails from Dana." });
   try {
     asRunner(C1);
-    assert.deepEqual(await Rt.runRoutine("r_otto_chat"), { at: (await Rt.runRoutine("r_otto_chat")).at, status: "skipped", error: "Bops on your Mac runs it." });
+    const skipped = await Rt.runRoutine("r_otto_chat");
+    assert.deepEqual(skipped, { at: skipped.at, status: "skipped", error: "Bops on your Mac runs it." });
     state.workspaces[0].cloudDoes = { reminders: true };
     assert.equal((await Rt.runRoutine("r_otto_reminder")).error, "Bops Cloud runs it.");
     assert.deepEqual(turns, []);
