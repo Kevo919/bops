@@ -6,7 +6,10 @@
 // - Bops Cloud itself (cloud/server.ts) on it;
 // - a fake orgo-web: sign-in (who each made-up key is) and bops-role for two made-up users, "owner" and "sam"
 //   (sam: member, Write on the bot, Use its computer; or Orgo's Admin with TWO_PERSON_MEMBER_ROLE=admin), from
-//   scripts/fixtures/two-person.mjs;
+//   scripts/fixtures/two-person.mjs; a vault in memory for Keys (/api/secrets for the owner, the shared workspace's
+//   bops-keys routes for whoever has Keys there), whose values are never logged;
+// - a scripted model behind Bops Cloud's OpenAI proxy (BOPS_UPSTREAM_OPENAI): a message about a key gets the bot's
+//   ask_for_key card (lib/server/keys.ts), anything else "Ok.", so a chat turn runs with nothing real in it;
 // - a stand-in bot computer: a headless Chrome with its own temp profile and DevTools port, and the browser relay
 //   (lib/browser-relay.ts) exactly as a computer's runner runs it, signed in as that computer;
 // - a test site that Chrome opens (a page with a unique word, a button, a field and a ticker; a sign-in page for the
@@ -15,7 +18,9 @@
 //   with their made-up keys and pointed at the local cloud and the fake orgo-web.
 //
 // It also answers on a control port for the end-to-end test (scripts/test-browser-tab-e2e.mjs): a bot step on the
-// stand-in's Chrome (page_script-style CDP), which waits while a person has control there, as the runner's do.
+// stand-in's Chrome (page_script-style CDP), which waits while a person has control there, as the runner's do; and
+// the owner's Bops shut and started again (POST /owner/stop, /owner/start: the owner's Mac closed, then opened), the
+// rest of the stack staying up.
 //
 // `stop` stops all of it and removes the temp folder. Nothing reaches a real service: every key is made up, the apps'
 // Keychain is a folder, and Chrome and the apps only ever load 127.0.0.1.
@@ -56,8 +61,15 @@ const HERE = join(rootPath, ".scratch", "two-person");
 const STATE = join(HERE, "stack.json");
 const LOG = join(HERE, "stack.log");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** The stand-in computer's Chrome: Google Chrome, as on the bots' computers (google-chrome-stable) and as the repo's browser tests launch it (channel "chrome"), with a profile of its own. */
-const CHROME = process.env.TWO_PERSON_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+/** The stand-in computer's Chrome: Google Chrome, as on the bots' computers (google-chrome-stable) and as the repo's browser tests launch it (channel "chrome"); a machine without it gets Playwright's own Chromium. */
+const CHROME =
+  process.env.TWO_PERSON_CHROME ||
+  (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : null) ||
+  (process.platform === "win32"
+    ? ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe"].find((p) => existsSync(p))
+    : null) ||
+  (process.platform === "linux" ? "google-chrome-stable" : null) ||
+  require("playwright-core").chromium.executablePath();
 
 /** The ports it asks for first (each taken only when free): apps 3401 and 3402, site 3410, control 3411, cloud 8890, Postgres 55432, Chrome 9300 (9200 + display 100, as bops-chrome). */
 const WANT = { owner: 3401, sam: 3402, site: 3410, control: 3411, cloud: 8890, pg: 55432, chrome: 9200 + COMPUTER.display };
@@ -78,8 +90,17 @@ const alive = (pid) => {
   }
 };
 
-/** Which of `ports` something on this Mac listens on (lsof), as "port: command". */
+/** Which of `ports` something on this machine listens on, as "port: command" (lsof) or "port: pid" (Windows' netstat). */
 function listeners(ports) {
+  if (process.platform === "win32") {
+    const r = spawnSync("netstat", ["-ano"], { encoding: "utf8" });
+    const out = [];
+    for (const line of (r.stdout ?? "").split("\n")) {
+      const m = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/.exec(line);
+      if (m && ports.includes(Number(m[1]))) out.push(`${m[1]}: pid ${m[2]}`);
+    }
+    return [...new Set(out)];
+  }
   const r = spawnSync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], { encoding: "utf8" });
   const out = [];
   for (const line of (r.stdout ?? "").split("\n").slice(1)) {
@@ -168,6 +189,13 @@ function print(s) {
 async function stop() {
   const s = readState();
   if (!s) return console.log("Nothing to stop.");
+  // The stack's scratch Windows Credential Manager accounts (each app's vault key): gone with it.
+  if (process.platform === "win32" && s.word)
+    for (const who of ["owner", "sam"])
+      try {
+        const { Entry } = require("@napi-rs/keyring");
+        new Entry("Bops Vault", `bops-two-person-${s.word}-${who}`).deletePassword();
+      } catch {}
   if (alive(s.pid)) {
     process.kill(s.pid, "SIGTERM");
     for (const end = Date.now() + 30_000; alive(s.pid) && Date.now() < end; ) await sleep(200);
@@ -195,7 +223,7 @@ function status() {
 
 /* ---------------- serve: the stack itself ---------------- */
 
-/** Postgres's tools: on PATH, else Homebrew's newest. */
+/** Postgres's tools: on PATH, else Homebrew's newest, else the system's (Debian's /usr/lib/postgresql, Windows' Program Files). */
 function pgBin(name) {
   const onPath = spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
   if (onPath) return onPath;
@@ -203,14 +231,95 @@ function pgBin(name) {
     const found = existsSync(base) ? readdirSync(base).filter((d) => /^postgresql(@\d+)?$/.test(d)).sort().reverse() : [];
     for (const d of found) if (existsSync(join(base, d, "bin", name))) return join(base, d, "bin", name);
   }
+  if (process.platform === "linux") {
+    const base = "/usr/lib/postgresql";
+    for (const d of existsSync(base) ? readdirSync(base).sort().reverse() : []) if (existsSync(join(base, d, "bin", name))) return join(base, d, "bin", name);
+  }
+  if (process.platform === "win32") {
+    const base = "C:/Program Files/PostgreSQL";
+    const exe = `${name}.exe`;
+    for (const d of existsSync(base) ? readdirSync(base).sort().reverse() : []) if (existsSync(join(base, d, "bin", exe))) return join(base, d, "bin", exe);
+  }
   throw new Error(`${name} isn't installed (brew install postgresql@16)`);
+}
+
+/**
+ * The fake orgo-web's vault (lib/server/keys.ts, lib/server/shared-keys.ts): the owner's /api/secrets, and the shared
+ * workspace's bops-keys routes for whoever has Keys there (the owner, or an Admin; a Member without Keys is refused as
+ * orgo-web refuses them). `vault`: "<workspace id or empty>:<name>" to { value, at }. Null for any other route. Never
+ * says a value back but on a reveal, and never logs one.
+ */
+function vaultRoute(vault, method, url, key, body) {
+  const owner = key === OWNER.key || key === COMPUTER.key;
+  const list = (ws) => [...vault.entries()].filter(([k]) => ws === undefined || k.startsWith(`${ws ?? ""}:`)).map(([k, v]) => ({ name: k.slice(k.indexOf(":") + 1), workspace_id: k.slice(0, k.indexOf(":")) || null, updated_at: new Date(v.at).toISOString() }));
+  const name = (n) => String(n ?? "").trim().toUpperCase().replace(/-/g, "_");
+  if (url.pathname === "/api/secrets" || url.pathname.startsWith("/api/secrets/")) {
+    if (!owner) return { status: 401, body: { error: "Invalid API key" } };
+    if (method === "GET" && url.pathname === "/api/secrets") return { status: 200, body: { secrets: list() } };
+    if (key !== OWNER.key) return { status: 403, body: { error: "Not for a computer's key" } };
+    if (method === "POST" && url.pathname === "/api/secrets") {
+      vault.set(`${body.workspace_id ?? ""}:${name(body.name)}`, { value: String(body.value ?? ""), at: Date.now() });
+      return { status: 200, body: { ok: true } };
+    }
+    const del = /^\/api\/secrets\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
+    if (method === "DELETE" && del) return vault.delete(`${url.searchParams.get("workspace_id") ?? ""}:${name(del[1])}`) ? { status: 200, body: { ok: true } } : { status: 404, body: { error: "Secret not set" } };
+    return { status: 404, body: { error: "Not faked in the two-person stack" } };
+  }
+  const pk = /^\/api\/projects\/([^/]+)\/bops-keys(?:\/([A-Za-z0-9_-]+))?$/.exec(url.pathname);
+  if (!pk) return null;
+  if (!profileFor(key) || key === COMPUTER.key) return { status: 401, body: { error: "Invalid API key" } };
+  if (decodeURIComponent(pk[1]) !== PROJECT.id) return { status: 404, body: { error: "Not found" } };
+  if (key !== OWNER.key && SAM_ROLE !== "admin") return { status: 403, body: { error: "No Keys here", code: "KEYS_NOT_ALLOWED" } };
+  if (method === "GET" && !pk[2]) return { status: 200, body: { keys: list(PROJECT.id).map((k) => ({ name: k.name, updated_at: k.updated_at })) } };
+  if (method === "POST" && !pk[2]) return vault.set(`${PROJECT.id}:${name(body.name)}`, { value: String(body.value ?? ""), at: Date.now() }), { status: 200, body: { ok: true, name: name(body.name) } };
+  if (method === "DELETE" && pk[2]) return vault.delete(`${PROJECT.id}:${name(pk[2])}`) ? { status: 200, body: { ok: true } } : { status: 404, body: { error: "Not found", code: "KEY_NOT_FOUND" } };
+  return { status: 404, body: { error: "Not faked in the two-person stack" } };
+}
+
+/**
+ * The stack's model (POST /v1/responses through Bops Cloud's proxy): a chat turn whose latest words ask about a key, or
+ * the open issues, calls ask_for_key for GitHub (Notion when they say Notion; "again" or "card": to change it); its
+ * answer after the card is said plainly; anything else is "Ok.", and a structured answer is the schema's emptiest one.
+ */
+function scriptedModel(b) {
+  const out = (output) => ({ id: `resp_two_person_${randomBytes(6).toString("hex")}`, object: "response", model: "two-person-scripted", status: "completed", output, usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  const say = (text) => out([{ id: `msg_${randomBytes(6).toString("hex")}`, type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }]);
+  const input = Array.isArray(b.input) ? b.input : [];
+  const empty = (schema) => {
+    if (!schema || typeof schema !== "object") return null;
+    const t = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (schema.enum) return schema.enum[0];
+    if (t.includes("null")) return null;
+    if (t.includes("object")) return Object.fromEntries(Object.entries(schema.properties ?? {}).map(([k, v]) => [k, empty(v)]));
+    if (t.includes("array")) return [];
+    if (t.includes("boolean")) return false;
+    if (t.includes("number") || t.includes("integer")) return 0;
+    return "";
+  };
+  if (b.text?.format?.type === "json_schema") return say(JSON.stringify(empty(b.text.format.schema)));
+  const asks = (b.tools ?? []).some((t) => t.name === "ask_for_key");
+  const last = input.at(-1);
+  if (asks && last?.type === "function_call_output") {
+    const o = String(last.output ?? "");
+    return say(/may use it now/.test(o) ? "Thanks, I can use it now." : /anymore/.test(o) ? "Done, that key is gone." : /^Declined/.test(o) ? "Ok, I'll leave it for now." : "I couldn't get the key just now.");
+  }
+  const words = (m) => (typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((c) => c.text ?? "").join(" ") : "");
+  const said = words([...input].reverse().find((m) => m.role === "user" && !/^\[Bops/.test(words(m))) ?? {});
+  // A Bops without the card (before ask_for_key): all a bot can do is say so.
+  const notion = /notion/i.test(said);
+  if (!asks && (b.tools ?? []).some((t) => t.name === "start_task") && /\bkey\b|issues/i.test(said)) return say(`I need a ${notion ? "Notion" : "GitHub"} key for that. Add one in Logins, Keys, then tell me.`);
+  if (asks && /\bkey\b|issues/i.test(said)) {
+    const args = { service: notion ? "NOTION_API_KEY" : "GITHUB_TOKEN", reason: notion ? "Read the team's notes in Notion" : "Read the open issues in the site's repository", change: /again|card/i.test(said) };
+    return out([{ id: `fc_${randomBytes(6).toString("hex")}`, type: "function_call", status: "completed", call_id: `call_${randomBytes(6).toString("hex")}`, name: "ask_for_key", arguments: JSON.stringify(args) }]);
+  }
+  return say("Ok.");
 }
 
 /** The environment every child starts from: this one without anything that could be a real key or point at a real service. */
 function cleanEnv() {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!/^(BOPS|OPENAI|AGENTPHONE|AGENTMAIL|HONCHO|COMPOSIO|TYPESAFE|TWILIO|ORGO|POSTHOG|SENTRY|ANTHROPIC|NEXT_PUBLIC)_/.test(k)) env[k] = v;
-  return { ...env, NEXT_TELEMETRY_DISABLED: "1", BOPS_TELEMETRY: "0", DO_NOT_TRACK: "1" };
+  return { ...env, NEXT_TELEMETRY_DISABLED: "1", BOPS_TELEMETRY: "0", DO_NOT_TRACK: "1", ...(process.env.BOPS_BROWSER_PROBE === "1" ? { BOPS_BROWSER_PROBE: "1" } : {}) };
 }
 
 /** macOS's `security`, with a folder for a Keychain (as scripts/test-delete-messages-cloud.mjs). */
@@ -307,6 +416,8 @@ async function serve() {
     await shutdown(1);
   };
 
+  /** Children stopped on purpose (the owner's Bops shut through the control port): their exit doesn't stop the stack. */
+  const letGo = new Set();
   /** A child in its own process group (so stop ends what it starts too), its output in the stack's log with a prefix. */
   const run = (name, cmd, args, opts = {}) => {
     const c = spawn(cmd, args, { detached: true, stdio: ["ignore", "pipe", "pipe"], ...opts });
@@ -322,7 +433,7 @@ async function serve() {
     c.stdout.on("data", take);
     c.stderr.on("data", take);
     c.on("exit", (code) => {
-      if (!stopping) void fail(new Error(`${name} exited (${code})`));
+      if (!stopping && !letGo.has(c.pid)) void fail(new Error(`${name} exited (${code})`));
     });
     return { child: c, output: () => out };
   };
@@ -334,14 +445,23 @@ async function serve() {
   try {
     /* Postgres: a cluster of its own, trust on loopback only, the databases Bops Cloud and its tests use. */
     const pgDir = join(dir, "pg");
-    say(`Postgres on ${ports.pg}`);
-    const init = spawnSync(pgBin("initdb"), ["-D", pgDir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-instructions"], { encoding: "utf8" });
-    if (init.status !== 0) throw new Error(`initdb: ${init.stderr}`);
-    const pgStart = spawnSync(pgBin("pg_ctl"), ["-D", pgDir, "-l", join(dir, "pg.log"), "-o", `-p ${ports.pg} -k ${dir} -c listen_addresses=127.0.0.1`, "start", "-w"], { encoding: "utf8" });
-    if (pgStart.status !== 0) throw new Error(`pg_ctl start: ${pgStart.stderr || pgStart.stdout}`);
+    say(`Postgres on ${ports.pg} (tools: ${pgBin("initdb")})`);
+    // Each call says its own name when it stalls or fails - a quiet eight-minute hang taught us that.
+    // On Windows their output pipes are best not held at all: the server a start detaches inherits them,
+    // and spawn then waits on the pipes (not the tool) for as long as the server runs.
+    const PG_MS = 120_000;
+    const pgRun = (what, bin, args) => {
+      const r = spawnSync(bin, args, process.platform === "win32" ? { timeout: PG_MS, stdio: "ignore" } : { encoding: "utf8", timeout: PG_MS });
+      if (r.error?.code === "ETIMEDOUT") throw new Error(`${what} didn't finish in ${PG_MS / 1000}s: ${existsSync(join(dir, "pg.log")) ? readFileSync(join(dir, "pg.log"), "utf8").slice(-400) : ""}`);
+      if (r.status !== 0) throw new Error(`${what} (${bin}) exit ${r.status}: ${r.error ?? r.stderr ?? (existsSync(join(dir, "pg.log")) ? readFileSync(join(dir, "pg.log"), "utf8").slice(-400) : "")}`);
+      return r;
+    };
+    pgRun("initdb", pgBin("initdb"), ["-D", pgDir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-instructions"]);
+    // Windows' Postgres has no Unix sockets: -k names a socket dir only elsewhere.
+    const pgOpts = `-p ${ports.pg} -c listen_addresses=127.0.0.1${process.platform === "win32" ? "" : ` -k ${dir}`}`;
+    pgRun("pg_ctl start", pgBin("pg_ctl"), ["-D", pgDir, "-l", join(dir, "pg.log"), "-o", pgOpts, "start", "-w"]);
     const psql = (db, args) => {
-      const r = spawnSync(pgBin("psql"), ["-h", "127.0.0.1", "-p", String(ports.pg), "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-q", ...args], { encoding: "utf8" });
-      if (r.status !== 0) throw new Error(`psql: ${r.stderr}`);
+      const r = pgRun(`psql ${db}`, pgBin("psql"), ["-h", "127.0.0.1", "-p", String(ports.pg), "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-q", ...args]);
       return r.stdout;
     };
     psql("postgres", ["-c", "CREATE ROLE bops_app LOGIN PASSWORD 'bops-local'"]);
@@ -352,11 +472,23 @@ async function serve() {
     const DB = `postgres://bops_app:bops-local@127.0.0.1:${ports.pg}/orgo_stack`;
 
     /* The fake orgo-web: who each made-up key is, each user's workspaces and role in the shared one. Anything else 404s, and is logged. */
-    const orgo = createServer((req, res) => {
+    const vault = new Map();
+    const orgo = createServer(async (req, res) => {
       const send = (status, body) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
       const url = new URL(req.url, "http://orgo");
       const key = /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "";
-      req.resume();
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = (() => {
+        try {
+          return chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+        } catch {
+          return {};
+        }
+      })();
+      if (url.pathname === "/v1/responses" && req.method === "POST") return send(200, scriptedModel(body));
+      const kept = vaultRoute(vault, req.method, url, key, body);
+      if (kept) return send(kept.status, kept.body);
       if (req.method === "GET" && url.pathname === "/api/user/profile") {
         const p = profileFor(key);
         return p ? send(200, p) : send(401, { error: "Invalid API key" });
@@ -427,9 +559,25 @@ async function serve() {
     say(`Bops Cloud on ${ports.cloud}`);
     const cloud = run("cloud", process.execPath, [join(rootPath, "cloud", "server.ts")], {
       cwd: rootPath,
-      env: { ...cleanEnv(), BOPS_DATABASE_URL: DB, BOPS_CLOUD_PORT: String(ports.cloud), BOPS_CLOUD_SECRET: randomBytes(32).toString("base64"), BOPS_ORGO_ORIGIN: ORGO, BOPS_CLOUD_PUBLIC_URL: urls.cloud },
+      // Its OpenAI is the scripted model on the fake orgo-web (a made-up key that only it takes).
+      env: { ...cleanEnv(), BOPS_DATABASE_URL: DB, BOPS_CLOUD_PORT: String(ports.cloud), BOPS_CLOUD_SECRET: randomBytes(32).toString("base64"), BOPS_ORGO_ORIGIN: ORGO, BOPS_CLOUD_PUBLIC_URL: urls.cloud, BOPS_UPSTREAM_OPENAI: ORGO, OPENAI_API_KEY: "sk-two-person-scripted-model" },
     });
     await waitFor("Bops Cloud", () => cloud.output().includes(`listening on 127.0.0.1:${ports.cloud}`), 60_000);
+
+    // Probe only: delay the app-to-Cloud link, leaving the runner's link untouched.
+    if (process.env.TWO_PERSON_BROWSER_LINK_MS !== undefined) {
+      const delay = Number(process.env.TWO_PERSON_BROWSER_LINK_MS);
+      if (![0, 35].includes(delay)) throw new Error("TWO_PERSON_BROWSER_LINK_MS must be 0 or 35");
+      const { startLink } = await import("./browser-speed/link.mjs");
+      const logFile = join(HERE, "link.jsonl");
+      writeFileSync(logFile, "");
+      const proxy = await startLink(urls.cloud, delay, logFile);
+      servers.push(proxy.server);
+      urls.browserProxy = proxy.url;
+      ports.browserProxy = Number(new URL(proxy.url).port);
+      state.probe = { delay, timing: process.env.BOPS_BROWSER_PROBE === "1", logFile };
+      save();
+    }
 
     /* The owner's state, before either app starts: the bot on the stand-in computer, and sam's access. */
     const pg = require("pg");
@@ -504,24 +652,34 @@ async function serve() {
     const app = (who, person, port, dist) => {
       const home = join(dir, `${who}-home`);
       const keychain = join(dir, `${who}-keychain`);
-      mkdirSync(home);
-      mkdirSync(keychain);
+      // (Again for the owner's Bops started after a shut: the same folders, so it's the same Mac.)
+      mkdirSync(home, { recursive: true });
+      mkdirSync(keychain, { recursive: true });
       writeFileSync(join(keychain, encodeURIComponent("orgo-api-key")), person.key);
+      // Off the Mac the key waits in the app's own vault instead, sealed with a scratch Credential
+      // Manager account of this stack's own (test-cloud's pattern), which stop() removes again.
+      const secretAccount = `bops-two-person-${word}-${who}`;
+      const appEnv = {
+        ...cleanEnv(),
+        HOME: home,
+        // Windows' os.homedir() follows USERPROFILE, not HOME: each app's own data root needs both.
+        ...(process.platform === "win32" ? { USERPROFILE: home } : {}),
+        PATH: process.platform === "win32" ? [bin, process.env.PATH].join(";") : `${bin}:${process.env.PATH}`,
+        BOPS_TEST_KEYCHAIN: keychain,
+        BOPS_TEST_SECRET_KEY_ACCOUNT: secretAccount,
+        BOPS_CLOUD_URL: urls.browserProxy ?? urls.cloud,
+        BOPS_ORGO_ORIGIN: ORGO,
+        ...(dist ? { BOPS_NEXT_DIST_DIR: dist } : {}),
+      };
+      if (process.platform !== "darwin")
+        spawnSync(process.execPath, ["--conditions=react-server", join(rootPath, "scripts", "fixtures", "seed-vault.mjs"), person.key], { env: appEnv, encoding: "utf8" });
       return run(who, process.execPath, [join(rootPath, "node_modules", "next", "dist", "bin", "next"), "dev", "-p", String(port), "-H", "127.0.0.1"], {
         cwd: rootPath,
-        env: {
-          ...cleanEnv(),
-          HOME: home,
-          PATH: `${bin}:${process.env.PATH}`,
-          BOPS_TEST_KEYCHAIN: keychain,
-          BOPS_CLOUD_URL: urls.cloud,
-          BOPS_ORGO_ORIGIN: ORGO,
-          ...(dist ? { BOPS_NEXT_DIST_DIR: dist } : {}),
-        },
+        env: appEnv,
       });
     };
     say(`owner's Bops on ${ports.owner}, sam's on ${ports.sam}`);
-    const ownerApp = app("owner", OWNER, ports.owner);
+    let ownerApp = app("owner", OWNER, ports.owner);
     const samApp = app("sam", SAM, ports.sam, ".scratch/next-sam");
     await waitFor("both apps", () => /Ready in/.test(ownerApp.output()) && /Ready in/.test(samApp.output()), 120_000);
     // The first load compiles the page and signs in: both, before saying it's up.
@@ -542,6 +700,24 @@ async function serve() {
           await relay?.stop();
           relay = null;
           return send(200, { cut: true });
+        }
+        // The owner's Bops shut (the owner's Mac closed: its tunnel goes), and started again on the same folders; the rest stays up.
+        if (url.pathname === "/owner/stop" && req.method === "POST") {
+          const pid = ownerApp.child.pid;
+          letGo.add(pid);
+          process.kill(-pid, "SIGTERM");
+          // A moment to save what it holds to Bops Cloud, as a quit does; then nothing of it is left.
+          for (const end = Date.now() + 5000; groupAlive(pid) && Date.now() < end; ) await sleep(200);
+          await endGroup(pid);
+          children.splice(children.indexOf(pid), 1);
+          save();
+          return send(200, { stopped: true });
+        }
+        if (url.pathname === "/owner/start" && req.method === "POST") {
+          if (groupAlive(ownerApp.child.pid)) return send(409, { error: "the owner's Bops is running" });
+          ownerApp = app("owner", OWNER, ports.owner);
+          await waitFor("the owner's Bops", () => fetch(urls.owner).then((r) => r.ok, () => false), 240_000);
+          return send(200, { started: true });
         }
         if (url.pathname === "/relay/back" && req.method === "POST") {
           relay ??= startRelay(relayOptions);

@@ -104,13 +104,14 @@ export function browserTabOf(state: AppState, chatBotId: string): PanelTab | nul
  * shown with the page opened there in the viewer's control (or asked first, when a bot step is using it). Null where
  * there's no panel.
  */
-export const OpenInBrowser = createContext<{ may: (botId: string, url?: string) => boolean; open: (botId: string, url: string) => void } | null>(null);
+export const OpenInBrowser = createContext<{ may: (botId: string, url?: string) => boolean; open: (botId: string, url: string, here?: boolean) => void } | null>(null);
 
 /**
  * A page to open in a bot's browser, asked for at `at`: the browser showing that bot takes it (bot-browser.tsx) and says
- * so (`took`), and the ask is dropped, so a browser shown again later never opens it again.
+ * so (`took`), and the ask is dropped, so a browser shown again later never opens it again. It opens in a new tab, the
+ * bot's own page left as it was, unless `here`: in the tab in front (a sign in the bot asked for, on its own page).
  */
-export type BrowserGo = { botId: string; url: string; at: number };
+export type BrowserGo = { botId: string; url: string; at: number; here?: boolean };
 export const BrowserGoTo = createContext<{ go: BrowserGo | null; took: (at: number) => void } | null>(null);
 
 /** A tab you're reading (a page, Logins, a CRM file, Knowledge and Skills in it, a profile, Routines, an app a bot made, an app on the web or the Apps home): a new "Needs you" doesn't take the panel from it. */
@@ -153,6 +154,11 @@ export const OpenPreview = createContext<((ws: string, name: string, site?: stri
 
 /** A localhost link a bot gave in its chat, opened as its app's preview (else on its screen); null where there's no panel. */
 export const OpenBotLocal = createContext<((botId: string, url: string) => void) | null>(null);
+/**
+ * In a workspace shared with the user: its bots, for what a localhost link of theirs says instead of opening (it
+ * opens only on that bot's computer, never on this Mac: lib/plain-words.ts localOnlyLine). Null in their own.
+ */
+export const LocalOnly = createContext<readonly { id: string; name: string }[] | null>(null);
 
 /**
  * The session an app's preview loads in: its own, per Bops user, workspace, app, site and copy (`bot`: a bot's copy

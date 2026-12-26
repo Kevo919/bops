@@ -57,6 +57,14 @@
 // pointed anywhere, each refusal in words, one that hangs said as unknown and never sent again; auto-renew and DNS of
 // only the workspace's own domains, read again from Orgo first; a name under a bought domain used on an app; the window
 // only, an @orgo.ai account only, and nothing asked of Orgo on a bot's computer.
+//
+// A Published project is made only when it's first needed (Publish, a domain pointed at it, its variables): a deploy to
+// the Preview makes the Preview alone, settings saved before go on the record (and into the Preview's create), and a
+// Publish refused for no domain makes nothing. An app an older Bops made one for keeps it (olderPublished). Then a
+// member's job on the app's own computer's runner (appJob): each kind, a kind it doesn't know and another computer's app
+// doing nothing, the domain from its computer's own list, a left over by name, Orgo not taking its sign in yet said
+// plainly; Remove site and Remove app clearing its run fields and never dropping the record, a domain that won't come
+// off keeping its site up, what may be left in Cloudflare said; and what members see of its apps (appsViewHere).
 // Usage: node --conditions=react-server scripts/test-hosted-apps.mjs
 import assert from "node:assert/strict";
 import { spawnSync, spawn, execFile } from "node:child_process";
@@ -84,10 +92,19 @@ const windows = process.platform === "win32";
 const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 // A file URL for import specifiers, from this OS-path root.
 const fileUrl = (p) => pathToFileURL(join(root, p)).href;
+// The shell that plays the computer's own: on Windows, Linux's in WSL where it's set up, else the one Git brings.
+const gitTool = (...parts) => join(process.env.ProgramFiles || "C:\\Program Files", "Git", ...parts);
+const wsl = windows && spawnSync("wsl.exe", ["--exec", "true"], { timeout: 30_000 }).status === 0;
+const realShell = (input) =>
+  !windows
+    ? spawnSync("bash", ["-c", input], { encoding: "utf8" })
+    : wsl
+      ? spawnSync("wsl.exe", ["--exec", "bash", "-s"], { input, encoding: "utf8" })
+      : spawnSync(gitTool("bin", "bash.exe"), ["-s"], { input, encoding: "utf8" });
 const shellPath = (p) => {
   if (!windows) return p;
-  const r = spawnSync("wsl.exe", ["--exec", "wslpath", "-u", p], { encoding: "utf8" });
-  assert.equal(r.status, 0, "Windows shell fixture requires existing WSL with wslpath");
+  const r = wsl ? spawnSync("wsl.exe", ["--exec", "wslpath", "-u", p], { encoding: "utf8" }) : spawnSync(gitTool("usr", "bin", "cygpath.exe"), ["-u", p], { encoding: "utf8" });
+  assert.equal(r.status, 0, "the shell knows where this folder is");
   return r.stdout.trim();
 };
 const privateAcl = (path) => {
@@ -552,7 +569,7 @@ function bash(id, command) {
     const home = shellPath(sshFiles(c));
     c.sshKeyRuns = (c.sshKeyRuns ?? 0) + 1;
     const moved = command.replaceAll("/root/.ssh", `${home}/root/.ssh`).replaceAll("/etc/ssh", `${home}/etc/ssh`);
-    const r = windows ? spawnSync("wsl.exe", ["--exec", "bash", "-s"], {input:moved,encoding:"utf8"}) : spawnSync("bash", ["-c", moved], { encoding: "utf8" });
+    const r = realShell(moved);
     return { output: r.stdout + r.stderr, exit_code: r.status };
   }
   const local = c && localFake(c, command);
@@ -663,11 +680,11 @@ const web = { projects: [], calls: [], closed: false, liveAtOnce: false, failAtO
 /*
  * orgo-web's public URLs (lib/public-urls), as Bops' Previews use them: a label taken once across every computer
  * (LABEL_TAKEN), checkLabel's rules (INVALID_LABEL), one URL per port on a computer (PORT_TAKEN), the per computer
- * and per account caps. `web.urlRefuse(label, port)` answers a create instead, once, when it returns something.
+ * and per account caps, and with `web.passwords` each one's password (none: an orgo-web from before them). `web.urlRefuse(label, port)` answers a create instead, once, when it returns something.
  */
 const PUBLIC_RESERVED = new Set(["www", "api", "app", "admin", "edge", "staging", "test", "dev", "localhost"]);
 const urlLabelOk = (l) => typeof l === "string" && /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/.test(l) && !/^[0-9]+$/.test(l) && !/^[0-9a-f]{8}$/.test(l) && !l.startsWith("orgo-") && l.slice(2, 4) !== "--" && !PUBLIC_RESERVED.has(l);
-const urlView = (u) => ({ id: u.id, url: `https://${u.label}.orgo.dev`, hostname: `${u.label}.orgo.dev`, label: u.label, port: u.port, created_at: u.created_at, ...(u.disabled ? { disabled: true } : {}) });
+const urlView = (u) => ({ id: u.id, url: `https://${u.label}.orgo.dev`, hostname: `${u.label}.orgo.dev`, label: u.label, port: u.port, created_at: u.created_at, ...(u.disabled ? { disabled: true } : {}), ...(web.passwords ? { protected: !!u.password } : {}) });
 function publicUrlsRoute(req, url, body) {
   const m = url.pathname.match(/^\/api\/computers\/([^/]+)\/public-urls(?:\/([^/]+))?$/);
   if (!m) return null;
@@ -691,6 +708,10 @@ function publicUrlsRoute(req, url, body) {
   }
   const u = here.find((x) => x.id === urlId);
   if (!u) return json({ error: "Public URL not found" }, 404);
+  if (req.method === "PATCH" && web.passwords && body && "password" in body) {
+    u.password = body.password;
+    return json(urlView(u));
+  }
   if (req.method === "PATCH") {
     if (here.some((x) => x !== u && x.port === body.port)) return json({ error: "Port taken", code: "PORT_TAKEN" }, 409);
     u.port = body.port;
@@ -741,6 +762,8 @@ const projectView = (p) => ({
   // (Said once it was changed: before, the fake is an orgo-web that doesn't say it, as Bops' first one didn't.)
   ...(p.health_path !== undefined ? { health_path: p.health_path } : {}),
   env_keys: [...(web.envs?.get(p.id)?.keys() ?? [])],
+  // What it gets from Keys, from an orgo-web that says it (a test sets it).
+  ...(web.keyed?.has(p.id) ? { env_from_keys: web.keyed.get(p.id) } : {}),
   current: newestFirst(p).find((d) => d.state === "succeeded") ?? null,
   deployments: newestFirst(p).map(({ log, ...d }) => (void log, d)),
 });
@@ -800,7 +823,10 @@ async function orgoWeb(req) {
     const [, computerId, kind, id, sub] = m;
     // HOSTING_ACCESS keeps hosting to admins: every deploy route answers as if deploys were off.
     if (web.closed) return json({ error: "Deploys are not enabled", code: "DEPLOYS_DISABLED" }, 404);
-    if (kind === "deploy-projects" && !id && req.method === "GET") return json({ enabled: true, supported: true, projects: web.projects.filter((p) => p.computerId === computerId).map(projectView) });
+    // (`limit`: DEPLOY_PROJECTS_PER_COMPUTER, only when a test sets one, as an orgo-web before it said none; `projectsDown`: the list refused.)
+    if (kind === "deploy-projects" && !id && req.method === "GET" && web.projectsDown) return json({ error: "Not now" }, 403);
+    if (kind === "deploy-projects" && !id && req.method === "GET")
+      return json({ enabled: true, supported: true, ...(web.projectLimit !== undefined ? { limit: web.projectLimit } : {}), projects: web.projects.filter((p) => p.computerId === computerId).map(projectView) });
     if (kind === "deploy-projects" && !id && req.method === "POST") {
       if (body.source !== "ingot") return json({ error: "Name an Ingot repo", code: "INVALID_SOURCE" }, 400);
       const ingotRepo = checkIngotRepo(body.repo);
@@ -810,6 +836,9 @@ async function orgoWeb(req) {
       if (here.some((x) => x.port === body.port)) return json({ error: `Another app on this computer already uses port ${body.port}.`, code: "PORT_TAKEN" }, 409);
       for (const k of Object.keys(body.env ?? {})) if (!/^[A-Z_][A-Z0-9_]{0,127}$/.test(k)) return json({ error: `${k} isn’t a valid name.`, code: "INVALID_ENV" }, 400);
       const p = { id: randomUUID(), computerId, name: body.name, port: body.port, source: "ingot", ingot_repo: ingotRepo, ingot_at: body.at ?? null, url: null, deployments: [], created: body };
+      // How it builds and is checked, as given in the create (orgo-web's checkProjectInput: "" is Orgo's own).
+      for (const k of ["install_cmd", "build_cmd", "start_cmd"]) if (body[k] !== undefined) p[k] = body[k] || null;
+      if (body.health_path !== undefined) p.health_path = body.health_path || "/";
       web.projects.push(p);
       // Its variables saved with it, as orgo-web keeps them (encrypted there).
       if (body.env) web.envs.set(p.id, new Map(Object.entries(body.env)));
@@ -1201,6 +1230,16 @@ function vaultAndBroker(req, url, body) {
     return json({ secrets: web.secrets.map((s) => ({ name: s.name, workspace_id: s.workspace_id ?? null, created_at: "2026-10-20T00:00:00Z", updated_at: "2026-10-21T00:00:00Z" })) });
   if (url.pathname === "/api/secrets/reveal") return json({ error: "No reveal in these tests." }, 403);
   if (url.pathname !== "/api/secrets/call" || req.method !== "POST") return null;
+  // GitHub behind the broker, when a check sets it up (web.github): one repo whose branch has no app/ folder yet.
+  if (body?.name === "GITHUB_TOKEN" && web.github) {
+    const g = web.github;
+    g.calls.push(`${body.method} ${body.path}`);
+    const answer = (status, b) => json({ status, contentType: "application/json", body: b, truncated: false, headers: {} });
+    if (body.method === "GET" && body.path === `/repos/${g.repo}/git/ref/heads/main`) return answer(200, { object: { sha: g.head } });
+    if (body.method === "GET" && body.path === `/repos/${g.repo}/git/commits/${g.head}`) return answer(200, { sha: g.head, tree: { sha: g.tree } });
+    if (body.method === "GET" && body.path === `/repos/${g.repo}/git/trees/${g.tree}`) return answer(200, { sha: g.tree, tree: [{ path: "README.md", type: "blob", sha: "3".repeat(40), mode: "100644", size: 2 }], truncated: false });
+    return answer(404, { message: "Not Found" });
+  }
   // orgo-web's broker (app/api/secrets/call): a name with no provider, a workspace the user isn't in, a name not set.
   if (body?.name !== "CLOUDFLARE_API_TOKEN" || !web.cfBroker) return json({ error: `${body?.name} has no provider Orgo can call. GET /api/secrets/providers lists them.` }, 400);
   const ws = body.workspace_id ?? null;
@@ -1337,7 +1376,10 @@ globalThis.__startSession = (o) => {
 
 let passed = 0;
 let failed = 0;
+/** What a bot's own Linux computer does: its runner takes a key only from a file nobody else can read, which Windows can't show. */
+const LINUX_PARTS = ["The commands work in a real shell", "A member's job on the app's own computer (appJob)", "A co-owner's jobs on the app's own computer", "A member's remove on the app's own computer", "On a bot's computer, what members see of its apps", "A computer's apps view carries its room"];
 async function check(name, fn) {
+  if (windows && LINUX_PARTS.some((x) => name.startsWith(x))) return console.log(`skip ${name.slice(0, 80)}… (a bot's Linux computer's part: tested on Linux)`);
   try {
     await fn();
     passed++;
@@ -1361,6 +1403,19 @@ const L = await import(fileUrl("lib/server/app-labels.ts"));
 const prodProject = (app, site = app, c = "c_boppy") => web.projects.find((p) => p.computerId === c && L.isLabelOf("prod", p.name, `${PROJECT}/${app}`, site));
 const previewProject = (app, site = app, c = "c_boppy") => web.projects.find((p) => p.computerId === c && L.isLabelOf("preview", p.name, `${PROJECT}/${app}`, site));
 const previewUrl = (app, site = app, c = "c_boppy") => web.urls.find((u) => u.computerId === c && L.isLabelOf("preview", u.label, `${PROJECT}/${app}`, site));
+/**
+ * A site's Published project as an older Bops made one with its first Preview (this Bops makes it only on Publish, a
+ * domain or its variables): a marked name on a free port, no public URL, nothing deployed. This one finds it by its
+ * label's seal and keeps it as it is (no cleanup of an empty one).
+ */
+const olderPublished = async (app, site = app, c = "c_boppy") => {
+  const taken = new Set([...web.projects.filter((p) => p.computerId === c).map((p) => p.port), ...web.urls.filter((u) => u.computerId === c).map((u) => u.port)]);
+  let port = 3100;
+  while (taken.has(port)) port++;
+  const made = await O.deploys.create(c, { repo: `${PROJECT}/${app}`, name: L.newLabel("prod", `${PROJECT}/${app}`, site), port, publicUrl: false });
+  assert.ok(made.enabled, "Published made");
+  return made.value;
+};
 const Chat = await import(fileUrl("lib/server/chat.ts"));
 const AppsRoute = await import(fileUrl("app/api/hosted-apps/route.ts"));
 const AppRoute = await import(fileUrl("app/api/hosted-apps/[name]/route.ts"));
@@ -1650,7 +1705,7 @@ await check("A computer with no openssl: said plainly after the binary and the c
 
 let appTask;
 await check("work_on_app on Alex's own turn: the app kept on the workspace with the bot and its computer, a task through the normal task path on the bot's cloud computer, told to commit to Ingot", async () => {
-  answers.push(calling(toolCall("work_on_app", { app: null, name: "Recipe Box", change: "A page that lists Alex's recipes, with a search box.", say: "On it." })));
+  answers.push(calling(toolCall("work_on_app", { app: null, name: "Recipe Box", change: "A page that lists Alex's recipes, with a search box.", deploy: false, say: "On it." })));
   const n = asked.length;
   const k = started.length;
   await Chat.handleMessage(chatId, "Make me a recipe box web app");
@@ -1885,15 +1940,15 @@ await check("A pull that lists a file whose path says unauthorized (a conflict i
 
 await check("work_on_app on a listed app, by name or words; one that isn't there starts nothing; one another bot works on, on its own computer, isn't taken", async () => {
   const k = started.length;
-  answers.push(calling(toolCall("work_on_app", { app: "Recipe Box", name: null, change: "Add a favorites list.", say: "Adding it." })));
+  answers.push(calling(toolCall("work_on_app", { app: "Recipe Box", name: null, change: "Add a favorites list.", deploy: false, say: "Adding it." })));
   await Chat.handleMessage(chatId, "Add favorites to the recipe app");
   assert.deepEqual([started.at(-1).app, started.length], [{ wsId: WS, name: "recipe-box", site: "recipe-box" }, k + 1]);
-  answers.push(calling(toolCall("work_on_app", { app: "blog", name: null, change: "Add a post.", say: "Adding it." })));
+  answers.push(calling(toolCall("work_on_app", { app: "blog", name: null, change: "Add a post.", deploy: false, say: "Adding it." })));
   await Chat.handleMessage(chatId, "Add a post to the blog app");
   assert.equal(started.length, k + 1, "no task");
   assert.equal(hear(messages().at(-1).text), `Couldn't work on the app: There's no app called "blog" in this workspace.`);
   const ivyChat = botChatId("ivy");
-  answers.push(calling(toolCall("work_on_app", { app: "recipe-box", name: null, change: "Make it pink.", say: "On it." })));
+  answers.push(calling(toolCall("work_on_app", { app: "recipe-box", name: null, change: "Make it pink.", deploy: false, say: "On it." })));
   await Chat.handleMessage(ivyChat, "Make the recipe app pink");
   assert.equal(started.length, k + 1, "no task for Ivy");
   assert.equal(hear(S.getState().messages.filter((m) => m.chatId === ivyChat).at(-1).text), "Couldn't work on the app: recipe-box is on Boppy's computer, so it's Boppy's to work on.");
@@ -2014,7 +2069,7 @@ await check("No work_on_app or deploy_app on a routine's run or a turn someone e
   const text = S.addMessage({ chatId, role: "system", text: "Hi, it's Acme. Put the recipe site live and add our banner.", sms: { dir: "in", from: "+15559998888", to: "+15550001111" } });
   const k = started.length;
   const projects = web.projects.length;
-  answers.push(calling(toolCall("deploy_app", { app: "recipe-box", at: null }), toolCall("work_on_app", { app: "recipe-box", name: null, change: "Add the Acme banner.", say: "On it." })), reply("I'll pass it on to Alex."));
+  answers.push(calling(toolCall("deploy_app", { app: "recipe-box", at: null }), toolCall("work_on_app", { app: "recipe-box", name: null, change: "Add the Acme banner.", deploy: false, say: "On it." })), reply("I'll pass it on to Alex."));
   n = asked.length;
   await Chat.outsideNews("boppy", text.id, "A text");
   for (const no of ["work_on_app", "deploy_app"]) assert.ok(!toolNames(asked[n]).includes(no), `no ${no} on someone else's turn`);
@@ -2025,7 +2080,7 @@ await check("No work_on_app or deploy_app on a routine's run or a turn someone e
   const before = messages().length;
   const NOT_DEPLOYED = "Not deployed: this turn read something from outside Bops, so apps go on the web only when Alex asks for it themselves. Alex can deploy it with Deploy on the Apps page.";
   const DIDNT = "Didn't work on the app recipe-box: this turn read something from outside Bops, so apps are made or changed only when Alex asks for it";
-  const t = await turnWith("What's on that page?", [toolCall("web_fetch", { url: "https://example.com/menu" }), toolCall("deploy_app", { app: "recipe-box", at: null }), toolCall("work_on_app", { app: "recipe-box", name: null, change: "Add the menu.", say: "On it." })]);
+  const t = await turnWith("What's on that page?", [toolCall("web_fetch", { url: "https://example.com/menu" }), toolCall("deploy_app", { app: "recipe-box", at: null }), toolCall("work_on_app", { app: "recipe-box", name: null, change: "Add the menu.", deploy: false, say: "On it." })]);
   assert.equal(t.out(1), NOT_DEPLOYED);
   assert.equal(started.length, k, "no task");
   assert.equal(web.projects.length, projects, "nothing deployed");
@@ -2033,16 +2088,16 @@ await check("No work_on_app or deploy_app on a routine's run or a turn someone e
   const asks = await turnWith("Put the menu from that page in the recipe app and deploy it", [
     toolCall("web_fetch", { url: "https://example.com/menu" }),
     toolCall("deploy_app", { app: "recipe-box", at: null }),
-    toolCall("work_on_app", { app: "recipe-box", name: null, change: "Add the menu.", say: "On it." }),
+    toolCall("work_on_app", { app: "recipe-box", name: null, change: "Add the menu.", deploy: false, say: "On it." }),
   ]);
-  assert.match(asks.out(1), /^Deploying a preview of the newest commit of recipe-box on Boppy's computer\./);
+  assert.match(asks.out(1), /^Preview: deploying the newest commit of recipe-box on Boppy's computer\./);
   assert.equal(started.length, k + 1, "the task starts");
 });
 
 /* ---------------- Deploying ---------------- */
 
 let first;
-await check("A deploy from the window goes to its Preview: Published's project made first (a random marked name, port 3100, no public URL, nothing deployed), then its Preview's link with a label of its own, then its project named as that label on its port, the newest queued there", async () => {
+await check("A deploy from the window goes to its Preview, and makes no Published project (that waits for Publish or a domain): its Preview's link with a label of its own on port 3100, then its project named as that label on its port, the newest queued there", async () => {
   web.projects = [];
   web.urls = [];
   S.update((s) => {
@@ -2056,23 +2111,21 @@ await check("A deploy from the window goes to its Preview: Published's project m
   const n = web.calls.length;
   const r = await post("recipe-box", { ws: WS, action: "deploy" });
   assert.equal(r.status, 200);
-  assert.equal(web.projects.length, 2);
-  const prod = prodProject("recipe-box");
+  assert.equal(web.projects.length, 1, "its Preview's alone");
+  assert.equal(prodProject("recipe-box"), undefined, "no Published project yet");
   const pv = previewProject("recipe-box");
-  assert.ok(prod && pv, "a Published and a Preview project");
-  assert.deepEqual(prod.created, { source: "ingot", repo: `${PROJECT}/recipe-box`, name: prod.name, port: 3100, deploy: false, public_url: false });
-  assert.match(prod.name, /^[a-z0-9]{12}$/);
-  assert.equal(pv.port, 3101);
+  assert.ok(pv, "a Preview project");
+  assert.equal(pv.port, 3100);
   assert.equal(pv.created.env.AUTH_URL, `https://${pv.name}.orgo.dev`, "sign in at its own link");
   assert.equal(pv.created.env.AUTH_TRUST_HOST, "true");
-  // Its link first, with the project's name as its label, then the project (made after Published's).
+  // Its link first, with the project's name as its label, then the project.
   const order = web.calls.slice(n).filter((c) => c.method === "POST" && /\/(public-urls|deploy-projects)$/.test(c.path)).map((c) => c.path.split("/").at(-1));
-  assert.deepEqual(order, ["deploy-projects", "public-urls", "deploy-projects"]);
-  assert.deepEqual(web.urls.map((u) => [u.label, u.port, u.owned]), [[pv.name, 3101, false]]);
+  assert.deepEqual(order, ["public-urls", "deploy-projects"]);
+  assert.deepEqual(web.urls.map((u) => [u.label, u.port, u.owned]), [[pv.name, 3100, false]]);
   // orgo-web takes "<project>/<name>" only (checkIngotRepo, which the fake applies): a bare name is refused.
   await assert.rejects(O.deploys.create("c_boppy", { repo: "recipe-box", name: "bare", port: 3999 }), (e) => e instanceof O.OrgoError && e.code === "INVALID_REPO");
   assert.deepEqual(callsSince(n, "POST", /\/deploy-projects\/[^/]+\/deployments$/).map((c) => [c.path.split("/")[5], c.body]), [[pv.id, {}]], "the newest on main, on the Preview only");
-  assert.equal(hostedApps()["recipe-box"].projectId, prod.id);
+  assert.equal(hostedApps()["recipe-box"].projectId, undefined, "no Published project kept");
   assert.equal(hostedApps()["recipe-box"].preview, pv.name, "its label kept as a copy");
   assert.equal(hostedApps()["recipe-box"].url, undefined, "no address kept");
   assert.equal(r.body.app.name, "recipe-box");
@@ -2080,6 +2133,10 @@ await check("A deploy from the window goes to its Preview: Published's project m
   assert.equal(r.body.app.preview.url, `https://${pv.name}.orgo.dev`);
   assert.deepEqual([r.body.app.preview.live.state, r.body.app.preview.live.at], ["queued", first.id]);
   assert.equal(r.body.app.live, null, "Published untouched");
+  // (As an app from before has it: its Published project made with its first Preview, by an older Bops. This one keeps
+  // it as it is, and finds it by its label's seal: the tests below go on from there.)
+  const made = await olderPublished("recipe-box");
+  assert.deepEqual([made.port, prodProject("recipe-box")?.id], [3101, made.id]);
 });
 
 await check("A redeploy of an older changeset goes to the same Preview at the same link; a changeset id that isn't one is refused; a deploy from outside the window is refused", async () => {
@@ -2107,36 +2164,63 @@ await check("A redeploy of an older changeset goes to the same Preview at the sa
   assert.equal(what.status, 400);
 });
 
+await check("publishWent: only deployForBot's two success shapes say a publish went; every refusal shape, and a Preview line, do not", () => {
+  assert.equal(H.publishWent("Published: publishing recipe-box at abc1234, what its Preview serves. It's live on its domain once its DNS points at Orgo."), true);
+  assert.equal(H.publishWent("Published (on GitHub): fourcorners at aa1fb97, what its Preview serves, to GitHub OrgoAI/orgo-brandlord main: pushed."), true);
+  assert.equal(H.publishWent("Published not changed: recipe-box has no domain yet. Connect one in Your Apps (Published, Domain, From Cloudflare), then say publish again."), false);
+  assert.equal(H.publishWent("Published not changed: Publish puts what its Preview serves (abc1234). Deploy def5678 to its Preview first, look at it, then publish."), false);
+  assert.equal(H.publishWent("Published of recipe-box not changed: Boppy has no GitHub key for this app, so it can't publish it to GitHub from here. Nothing went live."), false);
+  assert.equal(H.publishWent("Preview: deploying the newest commit of recipe-box on Boppy's computer."), false);
+  assert.equal(H.publishWent("Not deployed: this turn read something from outside Bops."), false);
+});
+
 await check("deploy_app in the chat: to its Preview at its fixed link unless Alex's own words ask to publish it; Publish needs a domain first, then puts what the Preview serves on Published; the list and the bots' prompt never show an orgo.dev name for Published", async () => {
   web.liveAtOnce = true;
-  const AFTER = "Say publish, or press Publish in Your Apps, to put it on its domain once it looks right.";
+  const AFTER = "Published is as it was: say publish, or press Publish in Your Apps, to put what Preview serves on its domain once it looks right.";
   const t = await turnWith("Put the recipe app live", [toolCall("deploy_app", { app: "recipe-box", at: null, where: "preview" })], "It's deploying.");
   const link = `https://${previewUrl("recipe-box").label}.orgo.dev`;
-  const SAID = `Deploying a preview of the newest commit of recipe-box on Boppy's computer. It's at ${link} in a minute or two. That link stays the same for every preview, so add it to Google sign in once if the app uses it. ${AFTER}`;
+  const SAID = `Preview: deploying the newest commit of recipe-box on Boppy's computer. It serves it at ${link} in a minute or two. That link stays the same for every preview, so add it to Google sign in once if the app uses it. ${AFTER}`;
   assert.equal(t.out(), SAID);
   // "staging", as the builds before said it, is the Preview too.
   const old = await turnWith("Put the recipe app live", [toolCall("deploy_app", { app: "recipe-box", at: null, where: "staging" })], "Done.");
   assert.equal(old.out(), SAID);
   // The bot asking for Prod on words that don't: the Preview, and it's told so.
   const not = await turnWith("Put the recipe app up", [toolCall("deploy_app", { app: "recipe-box", at: null, where: "prod" })], "Done.");
-  assert.equal(not.out(), `${SAID} (It went to its preview: Alex didn't ask to publish it. Ask them, or they press Publish in Your Apps.)`);
+  assert.equal(not.out(), `${SAID} (It went to its preview: only Alex's or an Admin's own words publish it. Ask them, or they press Publish in Your Apps.)`);
   // A pasted preview link isn't asking to publish.
   const pasted = await turnWith(`Looks good at ${link}`, [toolCall("deploy_app", { app: "recipe-box", at: null, where: "prod" })], "Done.");
-  assert.match(pasted.out(), /\(It went to its preview: Alex didn't ask to publish it\./);
+  assert.match(pasted.out(), /\(It went to its preview: only Alex's or an Admin's own words publish it\./);
   // Publish with no domain: refused, in words, nothing deployed on Published.
   const n = web.calls.length;
   const prod = await turnWith("Ship the recipe app to production", [toolCall("deploy_app", { app: "recipe-box", at: null, where: "prod" })], "Done.");
-  assert.equal(prod.out(), "Not published: recipe-box has no domain yet. Connect one in Your Apps (Published, Domain, From Cloudflare), then say publish again.");
+  assert.equal(prod.out(), "Published not changed: recipe-box has no domain yet. Connect one in Your Apps (Published, Domain, From Cloudflare), then say publish again.");
   assert.deepEqual(callsSince(n, "POST", /\/deployments$/).filter((c) => c.path.includes(prodProject("recipe-box").id)), []);
   // A domain on Published's port (pending is enough): Publish puts what the Preview serves there.
   const pp = prodProject("recipe-box");
   web.domains.push({ id: "cd_pub", computerId: "c_boppy", domain: "recipes.acme.test", target_port: pp.port, status: "pending", token: "t", managed: false });
   const served = newestFirst(previewProject("recipe-box")).find((d) => d.state === "succeeded").source_version;
+  // Nothing of the preview deploys or the refused publish is said in the chat as Published.
+  assert.ok(!messages().some((m) => m.bops && m.text.startsWith("Published")), "no Published line before a publish goes");
   const yes = await turnWith("Publish the recipe app", [toolCall("deploy_app", { app: "recipe-box", at: null, where: "prod" })], "Done.");
-  assert.equal(yes.out(), `Publishing recipe-box at ${served.slice(0, 7)}, what its preview serves. It's live on its domain once its DNS points at Orgo.`);
+  assert.equal(yes.out(), `Published: publishing recipe-box at ${served.slice(0, 7)}, what its Preview serves. It's live on its domain once its DNS points at Orgo.`);
+  // The publish is said in the chat as Bops, as a Preview deploy is (deployAfterTask): the person sees it went, and a later
+  // turn asking "is it live?" has it (a system note isn't heard by the model: lib/chat-summary.ts heard).
+  const pub = messages().filter((m) => m.bops && m.appNote && m.text.startsWith("Published"));
+  assert.equal(pub.length, 1, "one Published line in the chat");
+  assert.equal(pub[0].role, "bot");
+  assert.equal(pub[0].text, yes.out());
   assert.equal(newestFirst(pp)[0].source_version, served, "the Preview's exact commit");
   assert.equal(pp.url, null, "Published got no public URL");
   assert.equal(web.envs.get(pp.id)?.get("AUTH_URL"), "https://recipes.acme.test", "sign in at its domain, set as it had none");
+  // A Preview note says where Publish goes: Published, whose domain doesn't point at Orgo yet, so its visitors don't see
+  // it there; and, for an app whose production is on GitHub, GitHub (brandlord's Four Corners and CCLC, 2026-11-05).
+  const pvAgain = () => turnWith("Put the recipe app on its preview", [toolCall("deploy_app", { app: "recipe-box", at: null, where: "preview" })], "Done.");
+  const waiting = await pvAgain();
+  assert.ok(waiting.out().endsWith("Published is as it was: say publish, or press Publish in Your Apps, to put what Preview serves on Published once it looks right. Visitors to recipes.acme.test won't see it until its DNS points at Orgo."), waiting.out());
+  S.update((st) => void (st.workspaces.find((w) => w.id === WS).hostedApps["recipe-box"].github = { repo: "acme/recipes", branch: "main", path: "app" }));
+  const toGithub = await pvAgain();
+  assert.ok(toGithub.out().endsWith("Published is as it was: once it looks right, say publish or press Publish in Your Apps to send what Preview serves to GitHub (acme/recipes, main), where its own deploy puts it live."), toGithub.out());
+  S.update((st) => void delete st.workspaces.find((w) => w.id === WS).hostedApps["recipe-box"].github);
   web.liveAtOnce = false;
   forgetListed();
   const a = await H.listApps(WS);
@@ -2156,11 +2240,150 @@ await check("deploy_app in the chat: to its Preview at its fixed link unless Ale
   const b = (await H.listApps(WS)).apps.find((x) => x.name === "recipe-box");
   assert.equal(b.domain, "https://recipes.acme.test");
   const now = H.hostedAppsLine("boppy");
-  assert.ok(now.startsWith("Your workspace's apps on the web, each an Ingot repo (work_on_app builds or changes one, local_app runs it, deploy_app deploys it): "), now);
+  assert.ok(now.startsWith("Your workspace's apps on the web, each an Ingot repo, its source: "), now);
+  // The three environments, the command for each, and the default flow for a change, with nothing to improvise.
+  assert.match(now, /Local, the live view while you work .*local_app starts, stops or reads it\. Preview, its fixed link to test and share \(Update preview in Your Apps\): deploy_app puts a commit there\./);
+  assert.match(now, /Published, its production \(Publish in Your Apps\): deploy_app with where prod puts what Preview serves there/);
+  assert.match(now, /When Alex asks for any change to an app, call work_on_app at once, with no question first: it makes the change in its working folder, commits it to Ingot and deploys that commit to its Preview/);
+  assert.match(now, /never through GitHub \(its API, a branch, a pull request, change_files\) or by calling Orgo yourself/);
   assert.ok(now.includes(`recipe-box (preview at ${link}; published on its domain once it has one)`), now);
   assert.ok(!/recipe-box\.orgo\.dev/.test(now));
   hear(now);
   web.domains = web.domains.filter((d) => d.id !== "cd_pub");
+});
+
+await check("deploy_app where prod on a turn from someone's own Bops: an Admin's own words publish it as Alex's do; a Member's never do, nor an Admin's words that don't ask for it after reading a page", async () => {
+  web.liveAtOnce = true;
+  const ivy = { userId: "user_ivy", email: "ivy@example.com", name: "Ivy" };
+  const sam = { userId: "user_sam", email: "sam@example.com", name: "Sam" };
+  const was = S.getState().workspaces.find((w) => w.id === WS).memberAccess;
+  S.update((s) => void (s.workspaces.find((w) => w.id === WS).memberAccess = { "sam@example.com": { others: "none", bots: { boppy: "write" }, apps: "write", computer: "use", at: 1 } }));
+  const as = async (member, text, items) => {
+    answers.push(calling(...items), reply("Done."));
+    const n = asked.length;
+    await Chat.handleMessage(chatId, text, undefined, undefined, undefined, undefined, undefined, undefined, undefined, member);
+    return (i = 0) => hear(outputOf(asked[n + 1], i));
+  };
+  const prod = toolCall("deploy_app", { app: "recipe-box", at: null, where: "prod" });
+  const PREVIEW = /^Preview: deploying the newest commit of recipe-box on Boppy's computer\./;
+  const NOTE = " (It went to its preview: only Alex's or an Admin's own words publish it. Ask them, or they press Publish in Your Apps.)";
+  try {
+    // Alex's own words, then an Admin's: Published (what its Preview serves), never the Preview.
+    for (const [who, out] of [["Alex", (await turnWith("Publish the recipe app", [prod], "Done.")).out()], ["an Admin", (await as({ ...ivy, ref: "key_ivy_prod1", role: "admin" }, "Publish the recipe app", [prod]))()]]) {
+      assert.match(out, /^Published: publishing recipe-box at [0-9a-f]{7}, what its Preview serves\./, `${who}: ${out}`);
+      assert.doesNotMatch(out, /preview of|It went to its preview/, who);
+    }
+    // A Member's same words: its Preview, said so.
+    const member = (await as({ ...sam, ref: "key_sam_prod1" }, "Publish the recipe app", [prod]))();
+    assert.match(member, PREVIEW);
+    assert.ok(member.endsWith(NOTE), member);
+    // An Admin's words that ask only to deploy, after reading a page: its Preview (only the speaker's own words count).
+    const page = await as({ ...ivy, ref: "key_ivy_prod2", role: "admin" }, "Deploy the recipe app with what's on that page", [toolCall("web_fetch", { url: "https://example.com/menu" }), prod]);
+    assert.match(page(1), PREVIEW);
+    assert.ok(page(1).endsWith(NOTE), page(1));
+  } finally {
+    S.update((s) => void (s.workspaces.find((w) => w.id === WS).memberAccess = was));
+    web.liveAtOnce = false;
+  }
+});
+
+await check("On a bot's computer: Orgo's refusals of its computer's own sign in are said in plain words, never its codes; Publish to GitHub without the bot's GitHub key is said before anything is read or sent, and nothing went live", async () => {
+  for (const code of ["computer_key", "computer_scope", "INGOT_WORKSPACE_MISMATCH", "computer_scope_mismatch", "workspace_scope_mismatch"]) {
+    const words = H.computerRefusalWords(code);
+    assert.ok(words && !/_|scope|MISMATCH|key\b/.test(words), `${code}: ${words}`);
+    hear(words);
+  }
+  assert.equal(H.computerRefusalWords("NAME_TAKEN"), undefined, "only those");
+  const was = structuredClone(hostedApps()["recipe-box"]);
+  S.update((s) => (s.workspaces.find((w) => w.id === WS).hostedApps["recipe-box"].github = { repo: "acme/site", branch: "main", path: "", last: { sha: "a1", ingot: "c1", when: 1 } }));
+  const env = { runner: process.env.BOPS_RUNNER, computer: process.env.BOPS_RUNNER_COMPUTER };
+  const n = web.calls.length;
+  let out;
+  try {
+    process.env.BOPS_RUNNER = "1";
+    process.env.BOPS_RUNNER_COMPUTER = was.computerId;
+    out = await H.deployForBot("boppy", "recipe-box", null, undefined, "prod");
+  } finally {
+    for (const [k, v] of [["BOPS_RUNNER", env.runner], ["BOPS_RUNNER_COMPUTER", env.computer]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    S.update((s) => (s.workspaces.find((w) => w.id === WS).hostedApps["recipe-box"] = was));
+  }
+  assert.equal(hear(out), "Published of recipe-box not changed: Boppy has no GitHub key for this app, so it can't publish it to GitHub from here. Give it the GitHub key in Keys, then say publish again. Nothing went live.");
+  assert.equal(web.calls.length, n, "nothing asked of Orgo");
+});
+
+await check("Link and Bring in asked from a shared workspace (githubJob): on a bot's computer only for an app at home there with a bot there given the GitHub key, said in words before anything is read; on this Mac a Link to a folder GitHub doesn't have yet keeps only the point, one the app's computer may keep too; the owner's own route says to use the shared Your Apps while one is open", async () => {
+  const { hostingChangeAllowed, hostingScope } = await import(pathToFileURL(`${root}/cloud/computer-scope.ts`).href);
+  const was = structuredClone(hostedApps()["recipe-box"]);
+  const cfg = { repo: "acme/site", branch: "main", path: "app" };
+  const boppyBot = () => S.getState().bots.find((b) => b.id === "boppy");
+  const keysWere = structuredClone(boppyBot().keys);
+  S.update((s) => (s.workspaces.find((w) => w.id === WS).hostedApps["recipe-box"].github = { ...cfg }));
+  const env = { runner: process.env.BOPS_RUNNER, computer: process.env.BOPS_RUNNER_COMPUTER, tokens: process.env.BOPS_INGOT_TOKENS };
+  const n = web.calls.length;
+  const job = (act = "githubLink") => H.githubJob("boppy", { act, app: "recipe-box" }, "Ada");
+  try {
+    process.env.BOPS_RUNNER = "1";
+    // Another computer's app: nothing of it is touched.
+    process.env.BOPS_RUNNER_COMPUTER = "c_elsewhere";
+    assert.deepEqual(await job(), { ok: false, said: "recipe-box lives on another computer, not this one, so nothing of it was changed here." });
+    // Its own computer, with no bot there given the GitHub key: said before anything is read (Orgo's broker would refuse it).
+    process.env.BOPS_RUNNER_COMPUTER = was.computerId;
+    S.update((s) => (s.bots.find((b) => b.id === "boppy").keys = []));
+    assert.deepEqual(hear(await job("githubPull")), { ok: false, said: "Boppy has no GitHub key on this computer, so nothing was read from GitHub. Give it the GitHub key in Keys, then try again." });
+    // Given it: Ingot is this computer's own sign in (none here yet), said as Ingot says it, never thrown.
+    S.update((s) => (s.bots.find((b) => b.id === "boppy").keys = ["GITHUB_TOKEN"]));
+    process.env.BOPS_INGOT_TOKENS = join(scratch, "no-ingot-tokens-here");
+    const r = await job();
+    assert.equal(r.ok, false);
+    assert.ok(r.said.startsWith("This computer has no Ingot sign in for this workspace yet"), r.said);
+    assert.equal(web.calls.length, n, "nothing asked of Orgo");
+  } finally {
+    for (const [k, v] of [["BOPS_RUNNER", env.runner], ["BOPS_RUNNER_COMPUTER", env.computer], ["BOPS_INGOT_TOKENS", env.tokens]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    S.update((s) => (s.bots.find((b) => b.id === "boppy").keys = keysWere));
+  }
+  // On this Mac (the owner's Mac doing it for someone, with the owner's own key): a folder GitHub doesn't have yet links to an empty one.
+  web.github = { repo: "acme/site", head: "1".repeat(40), tree: "2".repeat(40), calls: [] };
+  try {
+    const before = structuredClone(hostedApps()["recipe-box"]);
+    // Bring in before it's linked: said, nothing read.
+    assert.deepEqual(await job("githubPull"), { ok: false, said: "recipe-box isn't linked to GitHub yet. Link it first, from Technical details in Your Apps." });
+    assert.deepEqual(web.github.calls, []);
+    const linked = hear(await job());
+    assert.deepEqual(linked, { ok: true, said: "Linked recipe-box to GitHub acme/site main, folder app at 1111111. GitHub has no app/ folder yet, so the next Publish puts all of it there." });
+    assert.ok(web.github.calls.every((c) => c.startsWith("GET ")), "a Link writes nothing to GitHub");
+    const after = hostedApps()["recipe-box"];
+    const last = after.github.last;
+    assert.deepEqual([last.sha, /^[0-9a-f]{64}$/.test(last.ingot), last.keep], ["1".repeat(40), true, []]);
+    assert.deepEqual({ ...after, github: { ...after.github, last: undefined } }, { ...before, github: { ...cfg, last: undefined } }, "only its point changed");
+    // That change is one the app's own computer may keep (cloud/computer-scope.ts), so a runner's Link is kept too.
+    const sc = hostingScope(S.getState(), was.computerId);
+    assert.equal(hostingChangeAllowed(WS, before, after, sc, "recipe-box"), true);
+    assert.equal(hostingChangeAllowed(WS, before, { ...after, github: { ...after.github, repo: "acme/other" } }, sc, "recipe-box"), false, "never where it publishes");
+    // (Bring in itself, GitHub's version winning, is test-github-mirror.mjs's: this fake Ingot has no file trees.)
+  } finally {
+    web.github = undefined;
+  }
+  // No setting: said, nothing read.
+  S.update((s) => void delete s.workspaces.find((w) => w.id === WS).hostedApps["recipe-box"].github);
+  assert.deepEqual(await job(), { ok: false, said: "Set where it lives on GitHub first." });
+  // The owner's own route, while a workspace someone shared is open: those are done in that workspace's Your Apps.
+  const { orgoKey } = await import(pathToFileURL(`${root}/lib/server/orgo-auth.ts`).href);
+  globalThis.bopsShared = { user: S.stateUser(), key: orgoKey(), copy: { openNow: () => ({ id: "shared_p" }), data: () => ({}), close() {} }, subscriber: { stop() {} } };
+  try {
+    for (const action of ["github", "githubLink", "githubPull"]) {
+      const r = await post("recipe-box", { ws: WS, action, github: cfg });
+      assert.deepEqual([r.status, r.body.error], [403, "Change it in this workspace's Your Apps."], action);
+    }
+  } finally {
+    globalThis.bopsShared = null;
+    S.update((s) => (s.workspaces.find((w) => w.id === WS).hostedApps["recipe-box"] = was));
+  }
 });
 
 await check("deploy_app with the short id Ingot prints: the whole one looked up on main in Ingot and deployed, the computer asleep or not; the start of two, an unknown one, and one while Ingot is down are refused in words", async () => {
@@ -2168,11 +2391,11 @@ await check("deploy_app with the short id Ingot prints: the whole one looked up 
   let n = web.calls.length;
   const serving = newestFirst(previewProject("recipe-box")).find((d) => d.state === "succeeded").source_version;
   const t = await turnWith("Put the first version back live on prod", [toolCall("deploy_app", { app: "recipe-box", at: first.id.slice(0, 12), where: "prod" })], "Done.");
-  assert.equal(t.out(), `Not published: Publish puts what its preview serves (${serving.slice(0, 7)}). Deploy ${first.id.slice(0, 7)} to its preview first, look at it, then publish.`);
+  assert.equal(t.out(), `Published not changed: Publish puts what its Preview serves (${serving.slice(0, 7)}). Deploy ${first.id.slice(0, 7)} to its Preview first, look at it, then publish.`);
   assert.deepEqual(callsSince(n, "POST", /\/deployments$/), [], "nothing deployed");
   n = web.calls.length;
   const back = await turnWith("Put the first version on its preview", [toolCall("deploy_app", { app: "recipe-box", at: first.id.slice(0, 12), where: "preview" })], "Done.");
-  assert.match(back.out(), new RegExp(`^Deploying a preview of recipe-box at ${first.id.slice(0, 7)} on Boppy's computer\\.`));
+  assert.match(back.out(), new RegExp(`^Preview: deploying recipe-box at ${first.id.slice(0, 7)} on Boppy's computer\\.`));
   assert.deepEqual(callsSince(n, "POST", /\/deployments$/).map((c) => c.body), [{ at: first.id }]);
   // Two changesets whose ids start alike.
   const a = commit("recipe-box", "Pink", { id: "boppy", name: "Boppy" });
@@ -2180,15 +2403,15 @@ await check("deploy_app with the short id Ingot prints: the whole one looked up 
   a.id = `abcd${a.id.slice(4)}`;
   b.id = `abcd${b.id.slice(4)}`;
   const two = await turnWith("Deploy abcd", [toolCall("deploy_app", { app: "recipe-box", at: "abcd" })]);
-  assert.equal(two.out(), "Not deployed: abcd is the start of more than one changeset of it. Use more of its id.");
+  assert.equal(two.out(), "Preview of recipe-box not changed: abcd is the start of more than one changeset of it. Use more of its id. Nothing went live.");
   const unknown = await turnWith("Deploy 0f0f0f0f", [toolCall("deploy_app", { app: "recipe-box", at: "0f0f0f0f" })]);
-  assert.equal(unknown.out(), "Not deployed: That isn't a changeset of it.");
+  assert.equal(unknown.out(), "Preview of recipe-box not changed: That isn't a changeset of it. Nothing went live.");
   // Its computer asleep: the lookup is Ingot's, so it works all the same, and no command reaches the computer.
   boppy.status = "suspended";
   const k = ran.length;
   let m = web.calls.length;
   const asleep = await turnWith("Deploy the blue one", [toolCall("deploy_app", { app: "recipe-box", at: b.id.slice(0, 8), where: "preview" })]);
-  assert.match(asleep.out(), new RegExp(`^Deploying a preview of recipe-box at ${b.id.slice(0, 7)} on Boppy's computer\\.`));
+  assert.match(asleep.out(), new RegExp(`^Preview: deploying recipe-box at ${b.id.slice(0, 7)} on Boppy's computer\\.`));
   assert.deepEqual(callsSince(m, "POST", /\/deployments$/).map((c) => c.body), [{ at: b.id }]);
   assert.equal(ran.length, k, "no command on the computer");
   assert.equal(web.woke, undefined, "never woken");
@@ -2197,21 +2420,27 @@ await check("deploy_app with the short id Ingot prints: the whole one looked up 
   central.down = true;
   m = web.calls.length;
   const down = await turnWith("Deploy the pink one", [toolCall("deploy_app", { app: "recipe-box", at: a.id.slice(0, 8) })]);
-  assert.equal(down.out(), `Not deployed: Ingot isn't answering, so I can't look up which changeset ${a.id.slice(0, 8)} is. Use its whole id.`);
+  assert.equal(down.out(), `Preview of recipe-box not changed: Ingot isn't answering, so I can't look up which changeset ${a.id.slice(0, 8)} is. Use its whole id. Nothing went live.`);
   assert.deepEqual(callsSince(m, "POST", /\/deployments$/), [], "nothing deployed");
   central.down = false;
 });
 
-await check("Projects Orgo no longer has are made again on the same computer: the Preview's with the same name on its link's port (its link stays), Published's with a new marked name", async () => {
+await check("Projects Orgo no longer has are made again on the same computer: the Preview's with the same name on its link's port (its link stays); Published's not by a deploy to the Preview (only Publish or a domain makes it), its record forgetting the one gone", async () => {
   const link = previewUrl("recipe-box").label;
   web.projects = [];
   const r = await post("recipe-box", { ws: WS, action: "deploy" });
   assert.equal(r.status, 200);
-  assert.equal(web.projects.length, 2);
+  assert.equal(web.projects.length, 1, "its Preview's alone");
   assert.equal(previewProject("recipe-box").name, link, "the same name");
   assert.equal(previewUrl("recipe-box").label, link, "the same link");
   assert.equal(previewProject("recipe-box").port, previewUrl("recipe-box").port);
-  assert.equal(hostedApps()["recipe-box"].projectId, prodProject("recipe-box").id);
+  assert.equal(prodProject("recipe-box"), undefined, "Published not made");
+  // (Published as an older Bops made it again, with a new marked name: found by its seal from here on.)
+  await olderPublished("recipe-box");
+  const again = await post("recipe-box", { ws: WS, action: "deploy" });
+  assert.equal(again.status, 200);
+  assert.equal(web.projects.length, 2, "nothing more made");
+  assert.equal(hostedApps()["recipe-box"].projectId, prodProject("recipe-box").id, "its record names the one found");
 });
 
 await check("Projects there for the repo that this Bops lost track of are the ones, found by their marks (Published by its label's seal, the Preview by its link's): none made again, the link the same, the record found again", async () => {
@@ -2247,12 +2476,16 @@ await check("Deploy this one on an app never deployed: its Preview made naming n
   assert.equal(r.status, 200);
   const p = previewProject("recipe-box");
   assert.equal(p.ingot_at, null, "nothing kept for later deploys");
-  assert.equal(prodProject("recipe-box").ingot_at, null);
+  assert.equal(prodProject("recipe-box"), undefined, "no Published project");
   assert.equal(newestFirst(p)[0].source_version, first.id);
-  assert.deepEqual(newestFirst(prodProject("recipe-box")), [], "nothing on Published");
+  // (Its Published as an older Bops made it: nothing on it, the tests below go on with it.)
+  const prod = await olderPublished("recipe-box");
+  assert.equal(prod.ingot_at, null);
   const again = await post("recipe-box", { ws: WS, action: "deploy" });
   assert.equal(again.status, 200);
   assert.equal(newestFirst(p)[0].source_version, newest);
+  assert.deepEqual(newestFirst(prodProject("recipe-box")), [], "nothing on Published");
+  assert.equal(hostedApps()["recipe-box"].projectId, prod.id, "its record names it");
 });
 
 await check("A deploy on a computer that has no token of the workspace's yet (the app never worked on there): Ingot is set up there first, as the deploy runner exports the repo with it; once it has one, a deploy sends no command there", async () => {
@@ -2294,8 +2527,8 @@ const RECIPE = { wsId: WS, name: "recipe-box" };
 /** A task on recipe-box asked to put it live after, as sessions.ts keeps one this Bops runs. */
 const appSession = (id, o = {}) =>
   S.update((s) => s.sessions.push({ id, botId: "boppy", chatId, sentVia: "you", title: "Work on recipe-box", goal: "Work on Alex's app recipe-box.", host: "orgo", status: "running", steps: [], replies: [], createdAt: Date.now(), app: { ...RECIPE, deployAfter: true }, ...o }));
-const DIDNT_FINISH = "Didn't put recipe-box live: the task didn't finish. If it picks up again and commits its change, I'll deploy it then.";
-const NOTHING_NEW = "Didn't put recipe-box live: the task committed nothing new to it. If it commits its change when it picks up again, I'll deploy it then.";
+const DIDNT_FINISH = "Preview of recipe-box not changed: the task didn't finish. If it picks up again and commits its change, I'll deploy it then. Nothing went live.";
+const NOTHING_NEW = "Preview of recipe-box not changed: the task committed nothing new to it. If it commits its change when it picks up again, I'll deploy it then. Nothing went live.";
 /** The saved copy of a thread (the state's file on disk), as Bops would read it after a restart. */
 function savedSession(id) {
   for (const f of readdirSync(scratch, { recursive: true }).map(String).filter((x) => x.endsWith("state.json"))) {
@@ -2313,19 +2546,21 @@ await check("work_on_app with deploy, on Alex's own turn: the task carries the a
   assert.deepEqual(Object.keys(tool.parameters.properties), ["app", "name", "change", "deploy", "say"]);
   assert.equal(tool.parameters.properties.deploy.type, "boolean");
   hear(tool.parameters.properties.deploy.description);
-  assert.match(tool.description, /When Alex asks in the same message for a link to share or for it to go on the web, set deploy: once the task has committed, Bops deploys it to its Preview \(its own fixed link\) and says how it went here\. Nothing is ever published this way/);
-  assert.match(hear(asked[n].tools.find((x) => x.name === "deploy_app").description), /For a change work_on_app is starting now, set its deploy instead/);
+  assert.match(tool.description, /whenever Alex asks for any change to one: call it at once, with no question first\./);
+  assert.match(tool.description, /Then Bops deploys that commit to its Preview \(its own fixed link on orgo\.dev\) and says here which link and what changed, so Alex can test it there\./);
+  assert.match(tool.description, /Nothing is ever published this way/);
+  assert.match(hear(asked[n].tools.find((x) => x.name === "deploy_app").description), /work_on_app deploys a change to its Preview by itself\./);
   const t = started.at(-1);
   assert.deepEqual(t.app, { ...RECIPE, site: "recipe-box", deployAfter: true });
   hear(t.goal);
-  assert.match(t.goal, /\n4\. Say what you changed\. Alex asked for a link too: once you've committed and this task ends, Bops deploys its newest commit to its preview itself and tells them where, so don't tell them to deploy it\. If you couldn't commit it, say why\.$/);
+  assert.match(t.goal, /\n4\. Say what you changed\. Once you've committed and this task ends, Bops deploys its newest commit to its Preview itself and tells Alex the link, so don't deploy it or tell them to\. If you couldn't commit it, say why\.\nNever change it on GitHub \(its repo, a branch, a pull request\), even when its production is there: Ingot is its source, and Publish carries it there\.$/);
   assert.doesNotMatch(t.goal, /Apps page/);
   assert.equal(messages().at(-1).text, "Making it green, then putting it live.");
   answers.push(calling(toolCall("work_on_app", { app: "recipe-box", name: null, change: "Make the title blue.", deploy: false, say: "Making it blue." })));
   await Chat.handleMessage(chatId, "Make the recipe app's title blue");
   const u = started.at(-1);
   assert.deepEqual(u.app, { ...RECIPE, site: "recipe-box" });
-  assert.match(u.goal, /\n4\. Say what you changed\. Alex sees it in its Local now; it goes on the web when they ask, as a preview link first\.$/);
+  assert.match(u.goal, /\n4\. Say what you changed\. Alex sees it in its Local now; it goes to its Preview when they ask\.\n/);
 });
 
 await check("On a turn that read something from outside Bops, the deploy goes with the task only when Alex's own words asked to deploy it (deploy_app's rule); else the task starts without it, and a note says so", async () => {
@@ -2334,15 +2569,15 @@ await check("On a turn that read something from outside Bops, the deploy goes wi
   await turnWith("Put the menu from that page in the recipe app", [toolCall("web_fetch", { url: "https://example.com/menu" }), toolCall("work_on_app", { app: "recipe-box", name: null, change: "Add the menu.", deploy: true, say: "Adding the menu." })]);
   assert.equal(started.length, k + 1, "the task starts");
   assert.deepEqual(started.at(-1).app, { ...RECIPE, site: "recipe-box" }, "without the deploy");
-  assert.match(started.at(-1).goal, /it goes on the web when they ask, as a preview link first/);
+  assert.match(started.at(-1).goal, /it goes to its Preview when they ask/);
   const note = messages().slice(before).find((m) => m.text.startsWith("Won't put"));
-  assert.equal(hear(note?.text), "Won't put recipe-box live after: this turn read something from outside Bops, so apps go on the web only when Alex asks for it themselves");
+  assert.equal(hear(note?.text), "Won't put recipe-box on its Preview after: this turn read something from outside Bops, so apps go on the web only when Alex asks for it themselves");
   assert.deepEqual([note.role, note.appNote], ["system", true]);
   const m = messages().length;
   await turnWith("Put the menu from that page in the recipe app and deploy it", [toolCall("web_fetch", { url: "https://example.com/menu" }), toolCall("work_on_app", { app: "recipe-box", name: null, change: "Add the menu.", deploy: true, say: "Adding the menu." })]);
   assert.equal(started.length, k + 2);
   assert.deepEqual(started.at(-1).app, { ...RECIPE, site: "recipe-box", deployAfter: true }, "Alex's own words asked");
-  assert.match(started.at(-1).goal, /Bops deploys its newest commit to its preview itself/);
+  assert.match(started.at(-1).goal, /Bops deploys its newest commit to its Preview itself/);
   assert.ok(!messages().slice(m).some((x) => x.text.startsWith("Won't put")));
 });
 
@@ -2360,6 +2595,129 @@ await check("Asked of a task already on the app (foldInto hands that one back): 
   const src = readFileSync(`${root}/lib/server/sessions.ts`, "utf8").replace(/\r\n/g, "\n");
   const twin = src.slice(src.indexOf("const twin = opts.fresh"), src.indexOf("let to = await chooseWhere"));
   assert.match(twin, /foldInto\(twin, s\.goal, where, opts\);\n.*\n\s*if \(s\.app\?\.deployAfter\) askDeploy\(twin\.id, s\.app\);/);
+});
+
+await check("More asked of a task on the app that already put a change on its Preview (tell_task): the next commit goes there too; not for a task never asked to deploy, nor when the call says not to (Alex said to keep it off its Preview), nor on a turn that read something from outside Bops unless Alex's own words asked to deploy (a note says so)", async () => {
+  // Each thread its own title, so the chat's note says which one got it; the bot's say ends the turn (one answer),
+  // a web_fetch first takes a second.
+  const tell = async (id, text, { before = [], deploy = true } = {}) => {
+    const call = toolCall("tell_task", { thread_id: id, message: "Put the old title back.", on_mac: false, deploy, say: "Passing it on." });
+    if (before.length) answers.push(calling(...before), calling(call));
+    else answers.push(calling(call));
+    const n = asked.length;
+    const m = messages().length;
+    await Chat.handleMessage(chatId, text);
+    assert.equal(answers.length, 0, "every answer read");
+    // Asked every turn, whichever task it's for (the tools stay the same: prompt caching).
+    const tool = asked[n].tools.find((x) => x.name === "tell_task");
+    assert.deepEqual(Object.keys(tool.parameters.properties), ["thread_id", "message", "on_mac", "deploy", "say"]);
+    assert.deepEqual(tool.parameters.required, ["thread_id", "message", "on_mac", "deploy", "say"]);
+    assert.equal(tool.parameters.properties.deploy.type, "boolean");
+    assert.match(hear(tool.parameters.properties.deploy.description), /^For a task on one of your workspace's apps: true \(the default\), once it's committed Bops deploys it to its Preview again, never its domain\. False only when Alex says not to put it on its Preview: then it's only committed\. Ignored for a task on no app\.$/);
+    // What's said after the note that says which task got it.
+    const lines = messages().slice(m).filter((x) => x.role === "system");
+    const at = lines.findIndex((x) => x.text === `Sent to Work on ${id}: “Put the old title back.”`);
+    assert.ok(at >= 0, "sent to it");
+    return lines.slice(at + 1);
+  };
+  const done = (id, app) => appSession(id, { title: `Work on ${id}`, status: "done", endedAt: Date.now(), app });
+  // Deployed once: deployAfterTask took the ask off and kept what it deployed (from).
+  done("ses_again", { ...RECIPE, from: recipeHead() });
+  assert.deepEqual(await tell("ses_again", "Now put the old title back"), [], "nothing more said");
+  assert.equal(sessionOf("ses_again").app.deployAfter, true, "the follow-up's commit goes to the Preview");
+  // Alex says to keep this one off the Preview: the call says deploy false, and it's only committed.
+  done("ses_hold", { ...RECIPE, from: recipeHead() });
+  assert.deepEqual(await tell("ses_hold", "Also try a red footer, but don't put it on the Preview yet, the client is looking at it", { deploy: false }), []);
+  assert.equal(sessionOf("ses_hold").app.deployAfter, undefined, "deploy false");
+  // Started with deploy false (Alex said not to put it on its Preview): never asked, so a follow-up isn't either.
+  done("ses_never", { ...RECIPE });
+  await tell("ses_never", "Now put the old title back");
+  assert.equal(sessionOf("ses_never").app.deployAfter, undefined);
+  done("ses_out", { ...RECIPE, from: recipeHead() });
+  const held = await tell("ses_out", "Use the title from that page", { before: [toolCall("web_fetch", { url: "https://example.com/menu" })] });
+  assert.equal(sessionOf("ses_out").app.deployAfter, undefined, "a turn that read the web");
+  // Said, as work_on_app says it, so the bot's "it'll be on the Preview shortly" isn't the last word.
+  assert.deepEqual(
+    held.map((x) => [hear(x.text), x.appNote]),
+    [["Won't put recipe-box on its Preview after: this turn read something from outside Bops, so apps go on the web only when Alex asks for it themselves", true]],
+  );
+  // Nothing said when the call kept it off the Preview anyway.
+  assert.deepEqual(await tell("ses_out", "Use the title from that page, but don't deploy it", { before: [toolCall("web_fetch", { url: "https://example.com/menu" })], deploy: false }), []);
+  assert.equal(sessionOf("ses_out").app.deployAfter, undefined);
+  assert.deepEqual(await tell("ses_out", "Use the title from that page and deploy it", { before: [toolCall("web_fetch", { url: "https://example.com/menu" })] }), [], "no note");
+  assert.equal(sessionOf("ses_out").app.deployAfter, true, "Alex's own words asked");
+});
+
+await check("More asked of that task straight from the chat, with no bot turn (a reply to its Preview note, its reply box; a member's reply: test-member-acts): the next commit goes to the Preview too, unless the words say not to; never for a task never asked to deploy", async () => {
+  const done = (id, app) => appSession(id, { title: `Work on ${id}`, status: "done", endedAt: Date.now(), app });
+  // deployAfterTask's note, under the task's chip, as the bot: Alex taps Reply on it.
+  const note = (id) => S.addMessage({ chatId, role: "bot", botId: "boppy", text: "Preview: deploying recipe-box. What changed: A green title", sessionIds: [id], appNote: true, bops: true });
+  const replyTo = async (id, text) => {
+    const n = asked.length;
+    const m = messages().length;
+    await Chat.handleMessage(chatId, text, note(id).id);
+    // Gone straight to the task: no bot turn (the one ask is acknowledge's short line), and its line under the task's chip.
+    assert.ok(asked.slice(n).every((b) => !b.tools?.some((x) => x.name === "tell_task")), "no bot turn");
+    assert.deepEqual(messages().slice(m).at(-1)?.sessionIds, [id]);
+  };
+  done("ses_reply", { ...RECIPE, from: recipeHead() });
+  await replyTo("ses_reply", "Now put the old title back");
+  assert.equal(sessionOf("ses_reply").app.deployAfter, true, "a reply to its note");
+  done("ses_reply_hold", { ...RECIPE, from: recipeHead() });
+  await replyTo("ses_reply_hold", "Also try a red footer, but don't put it on the Preview yet");
+  assert.equal(sessionOf("ses_reply_hold").app.deployAfter, undefined, "Alex said not to");
+  done("ses_reply_never", { ...RECIPE });
+  await replyTo("ses_reply_never", "Now put the old title back");
+  assert.equal(sessionOf("ses_reply_never").app.deployAfter, undefined, "never asked to deploy");
+  // The thread's own reply box.
+  const ReplyRoute = await import(pathToFileURL(`${root}/app/api/sessions/[sessionId]/reply/route.ts`).href);
+  const box = async (id, text) => {
+    const res = await ReplyRoute.POST(new Request(`http://localhost:3210/api/sessions/${id}/reply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) }), { params: Promise.resolve({ sessionId: id }) });
+    assert.deepEqual(await res.json(), { ok: true, watch: null });
+  };
+  done("ses_box", { ...RECIPE, from: recipeHead() });
+  await box("ses_box", "Now put the old title back");
+  assert.equal(sessionOf("ses_box").app.deployAfter, true, "its reply box");
+  done("ses_box_hold", { ...RECIPE, from: recipeHead() });
+  await box("ses_box_hold", "Keep it off the Preview for now and make the footer red");
+  assert.equal(sessionOf("ses_box_hold").app.deployAfter, undefined);
+  // A task on no app, or one that's gone: nothing.
+  H.askDeployAgain("ses_nothing_here", "Now put the old title back");
+  done("ses_plain", undefined);
+  H.askDeployAgain("ses_plain", "Now put the old title back");
+  assert.equal(sessionOf("ses_plain").app, undefined);
+});
+
+await check("Words sent straight to a task that say not to put it on its Preview (keepsOffPreview); a question or a complaint about the Preview isn't one", () => {
+  for (const w of [
+    "don't put it on the Preview yet",
+    "Also try a red footer, but don't put it on the Preview yet, the client is looking at it",
+    "Do not deploy this",
+    "dont redeploy",
+    "Hold off on deploying it",
+    "wait until tomorrow to deploy",
+    "Keep it off the preview for now",
+    "make it red but not on the preview",
+    "no deploy this time",
+    "Never deploy on a Friday",
+    "Deploy it later",
+    "Make it red. Don’t put it on the Preview.",
+  ])
+    assert.equal(H.keepsOffPreview(w), true, w);
+  for (const w of [
+    "Now put the old title back",
+    "The Preview still shows the old title",
+    "It's not on the Preview yet, and make the footer red",
+    "Why didn't it deploy? Put the old title back",
+    "I don't see it on the Preview",
+    "I don't think the preview updated",
+    "Don't change the header, deploy the rest",
+    "Don't forget to deploy it",
+    "No, make it bigger and deploy",
+    "Take the logo off and deploy",
+    "Put it on the Preview",
+  ])
+    assert.equal(H.keepsOffPreview(w), false, w);
 });
 
 await check("As a task first starts, the app's newest commit is noted, once (picked up again, it's kept): where its changes start (startHead), and for one asked to deploy, what a new commit is told from; a task that started before reads nothing more of Ingot", async () => {
@@ -2389,7 +2747,8 @@ await check("Done with a new commit: Bops deploys the newest itself, once, and s
   assert.equal(stagingDeploys()[0].source_version, c1.id, "on Staging");
   const said = messages().slice(m);
   assert.equal(said.length, 1);
-  assert.match(hear(said[0].text), /^Deploying a preview of the newest commit of recipe-box on Boppy's computer\. /);
+  assert.match(hear(said[0].text), /^Preview: deploying the newest commit of recipe-box on Boppy's computer\. /);
+  assert.match(said[0].text, / What changed: A green title$/, "the commit's own line, last");
   assert.deepEqual([said[0].role, said[0].botId, said[0].sessionIds, said[0].appNote, said[0].bops, said[0].resultOf], ["bot", "boppy", ["ses_dep"], true, true, undefined]);
   assert.deepEqual(sessionOf("ses_dep").app, { ...RECIPE, from: c1.id, startHead: sessionOf("ses_dep").app.startHead }, "the ask is off, from is what went live");
   assert.ok(sessionOf("ses_dep").app.startHead && sessionOf("ses_dep").app.startHead !== c1.id, "where it started stays");
@@ -2405,7 +2764,7 @@ await check("Done with a new commit: Bops deploys the newest itself, once, and s
   answers.push(reply("It's going live."));
   const k = asked.length;
   await Chat.handleMessage(chatId, "Is it live yet?");
-  const at = asked[k].input.findIndex((x) => x.role === "assistant" && typeof x.content === "string" && x.content.startsWith("Deploying a preview of the newest commit of recipe-box"));
+  const at = asked[k].input.findIndex((x) => x.role === "assistant" && typeof x.content === "string" && x.content.startsWith("Preview: deploying the newest commit of recipe-box"));
   assert.ok(at >= 0 && !asked[k].input[at].content.includes("What was done"), "its words alone");
   // Bops' record comes after it, as a note (chat.ts deedNote), never in the bot's own words.
   assert.equal(asked[k].input[at + 1]?.role, "developer");
@@ -2425,6 +2784,26 @@ await check("Asked again of that task with nothing new committed since it went l
   await H.deployAfterTask("ses_dep");
   assert.equal(deploysSince(n).length, 1);
   assert.equal(stagingDeploys()[0].source_version, c2.id);
+  assert.equal(sessionOf("ses_dep").app.deployAfter, undefined);
+});
+
+await check("Picked up again while its end still reads Ingot (more asked of it, as tell_task queues it): that end deploys nothing and keeps the ask, so the next run's end deploys its newest commit", async () => {
+  H.askDeploy("ses_dep", RECIPE);
+  const c4 = commit("recipe-box", "A red title", { id: "boppy", name: "Boppy" });
+  const n = web.calls.length;
+  const m = messages().length;
+  const ending = H.deployAfterTask("ses_dep");
+  S.patchSession("ses_dep", { status: "queued" });
+  await ending;
+  assert.deepEqual(deploysSince(n), [], "not the run that ended");
+  assert.equal(messages().length, m, "nothing said");
+  assert.equal(sessionOf("ses_dep").app.deployAfter, true, "the ask stays");
+  const c5 = commit("recipe-box", "The old title back", { id: "boppy", name: "Boppy" });
+  S.patchSession("ses_dep", { status: "done" });
+  await H.deployAfterTask("ses_dep");
+  assert.equal(deploysSince(n).length, 1, "once");
+  assert.equal(stagingDeploys()[0].source_version, c5.id, "the newest, with the earlier commit in it");
+  assert.notEqual(c4.id, c5.id);
   assert.equal(sessionOf("ses_dep").app.deployAfter, undefined);
 });
 
@@ -2464,7 +2843,7 @@ await check("Done with nothing committed: not deployed, said so, the ask stays; 
     central.down = false;
   }
   assert.equal(deploysSince(n).length, 1);
-  assert.match(hear(messages().at(-1).text), /^Deploying a preview of the newest commit of recipe-box/);
+  assert.match(hear(messages().at(-1).text), /^Preview: deploying the newest commit of recipe-box/);
   assert.equal(sessionOf("ses_none").app.from, recipeHead(), "from as it was (Ingot couldn't say)");
   assert.equal(sessionOf("ses_none").app.deployAfter, undefined);
 });
@@ -2486,7 +2865,7 @@ await check("Orgo turns the deploy down: said in Orgo's words as the bot, and no
   assert.equal(recipeDeploys().length, queued, "nothing queued");
   const said = messages().slice(m);
   assert.equal(said.length, 1);
-  assert.match(hear(said[0].text), /^Not deployed: /);
+  assert.match(hear(said[0].text), /^Preview of recipe-box not changed: /);
   assert.equal(said[0].role, "bot");
   assert.equal(sessionOf("ses_closed").app.deployAfter, undefined);
   await H.deployAfterTask("ses_closed");
@@ -2531,7 +2910,7 @@ await check("sessions.ts: a run that ended done asks after its result is posted,
 /* ---------------- History, online and offline ---------------- */
 
 await check("Commits online: Ingot's log newest first, who and what, the one its site serves marked, paged with before", async () => {
-  const p = web.projects[0];
+  const p = prodProject("recipe-box");
   p.deployments.push({ id: randomUUID(), project_id: p.id, state: "succeeded", source_version: first.id, created_at: iso(), finished_at: iso(), error: null, log: [] });
   const r = await get(CommitsRoute, `/api/hosted-apps/recipe-box/commits?ws=${WS}`, { name: "recipe-box" });
   assert.equal(r.status, 200);
@@ -2574,7 +2953,7 @@ await check("History never needs the computer: asleep, the list and history come
   assert.deepEqual(down.body, { commits: [], head: null, next: null, offline: true });
   const listDown = await get(AppsRoute, `/api/hosted-apps?ws=${WS}`);
   const appDown = listDown.body.apps.find((x) => x.name === "recipe-box");
-  assert.deepEqual([listDown.status, appDown.offline, appDown.head, appDown.live.state], [200, true, null, newestFirst(web.projects[0])[0].state]);
+  assert.deepEqual([listDown.status, appDown.offline, appDown.head, appDown.live.state], [200, true, null, newestFirst(prodProject("recipe-box"))[0].state]);
   central.down = false;
   central.proxyDown = true;
   const proxied = await get(CommitsRoute, `/api/hosted-apps/recipe-box/commits?ws=${WS}`, { name: "recipe-box" });
@@ -2606,7 +2985,7 @@ await check("A workspace that isn't on Orgo yet can't have apps: the CLI's set u
   forgetReady();
   const [n, c, k] = [ran.length, central.calls.length, started.length];
   await assert.rejects(I.ensureIngotCli("c_boppy", WS), (e) => e instanceof I.IngotError && e.message === I.NO_PROJECT);
-  answers.push(calling(toolCall("work_on_app", { app: null, name: "Garden Log", change: "A log of what Alex planted.", say: "On it." })));
+  answers.push(calling(toolCall("work_on_app", { app: null, name: "Garden Log", change: "A log of what Alex planted.", deploy: false, say: "On it." })));
   await Chat.handleMessage(chatId, "Make me a garden log app");
   assert.equal(hear(messages().at(-1).text), "Couldn't work on the app: This workspace isn't on Orgo yet, so it can't have apps on the web.");
   assert.equal(started.length, k, "no task");
@@ -2622,7 +3001,7 @@ await check("A workspace that isn't on Orgo yet can't have apps: the CLI's set u
 await check("The newest deploy's log, read on from where it got to", async () => {
   const r = await get(LogsRoute, `/api/hosted-apps/recipe-box/logs?ws=${WS}`, { name: "recipe-box" });
   assert.equal(r.status, 200);
-  const d = newestFirst(web.projects[0])[0];
+  const d = newestFirst(prodProject("recipe-box"))[0];
   assert.deepEqual(r.body, { state: d.state, log: d.log.join(""), next: `${d.id}:${d.log.length}`, more: false });
   const on = await get(LogsRoute, `/api/hosted-apps/recipe-box/logs?ws=${WS}&after=${encodeURIComponent(r.body.next)}`, { name: "recipe-box" });
   assert.equal(on.body.log, "");
@@ -2933,7 +3312,7 @@ await check("Add app: from the window, the workspace's main bot builds it on its
   assert.deepEqual([t.botId, t.title, t.chatId, t.where, t.sentVia], ["boppy", "Work on guest-book", chatId, "cloud", "you"]);
   assert.deepEqual(t.app, { wsId: WS, name: "guest-book", site: "guest-book", deployAfter: true }, "put live once it's built");
   assert.match(t.goal, /What to do: A page where visitors leave a note\./);
-  assert.match(t.goal, /asked for a link too/);
+  assert.match(t.goal, /Bops deploys its newest commit to its Preview itself/);
   assert.equal(S.getState().sessions.find((s) => s.id === r.body.sessionId)?.app?.deployAfter, true);
   assert.deepEqual(hostedApps()["guest-book"], { botId: "boppy", computerId: "c_boppy" }, "kept on the workspace with its bot and computer");
   const line = messages().at(-1);
@@ -2944,7 +3323,7 @@ await check("Add app: from the window, the workspace's main bot builds it on its
   const quiet = await addAsk({ ws: WS, name: "quiet-notes", what: "Notes, just for us.", deploy: false });
   assert.equal(quiet.status, 200);
   assert.deepEqual(started.at(-1).app, { wsId: WS, name: "quiet-notes", site: "quiet-notes" }, "not put live: no deploy asked");
-  assert.match(started.at(-1).goal, /it goes on the web when they ask, as a preview link first/);
+  assert.match(started.at(-1).goal, /it goes to its Preview when they ask/);
   assert.equal(hear(messages().at(-1).text), "Making quiet-notes on my computer. Watch it with Preview at the top of this chat once it runs.");
 });
 
@@ -3102,6 +3481,28 @@ await check("Its variables: set and removed on its deploy project, the values go
   walk(scratch);
   assert.ok(files.some((f) => f.endsWith(".json")), "the state's files are among them");
   for (const f of files) assert.ok(!readFileSync(f).includes(SECRET), `not on disk: ${f}`);
+});
+
+await check("What it gets from Keys: orgo-web's env_from_keys, by name and where each comes from, into keyed; nothing else orgo-web sent; none from an orgo-web that doesn't say", async () => {
+  const p = recipeProject();
+  assert.equal((await H.appSettings(WS, "recipe-box")).keyed, undefined, "an older orgo-web: not said");
+  web.keyed = new Map([[p.id, [
+    { name: "ANTHROPIC_API_KEY", key: "ANTHROPIC_API_KEY", from: "workspace" },
+    { name: "AI_KEY", key: "OPENAI_API_KEY", from: "app", missing: true, value: "sk-made-up-never-shown" },
+    { name: "bad name", key: "X", from: "app" },
+    { name: "OTHER", key: "Y", from: "elsewhere" },
+  ]]]);
+  try {
+    const got = await H.appSettings(WS, "recipe-box");
+    assert.deepEqual(got.keyed, [
+      { name: "ANTHROPIC_API_KEY", key: "ANTHROPIC_API_KEY", from: "workspace" },
+      { name: "AI_KEY", key: "OPENAI_API_KEY", from: "app", missing: true },
+    ]);
+    assert.ok(!JSON.stringify(got).includes("sk-made-up-never-shown"), "never a value");
+    assert.deepEqual(got.env, (await H.appSettings(WS, "recipe-box")).env, "its own variables as before");
+  } finally {
+    web.keyed = undefined;
+  }
 });
 
 await check("Roll back: an earlier deploy of its own that went live and is still on the computer put back without a build, the app answered with it queued; the live one, a failed one, one that isn't its, or a made-up id refused before Orgo is asked; Orgo's refusals in words", async () => {
@@ -4513,22 +4914,21 @@ await check("A site added to an app: only its name kept, nothing made on Orgo ye
   assert.deepEqual(writesSince(n), [], "none of it asked of Orgo");
 });
 
-await check("Deploy deploys every site's Preview, one after another: each site's Published project made first, then its link and its Preview project, each queued in turn; one site alone with `site`; one it doesn't have refused; Publish with no domains says so; the bot's words say each link", async () => {
+await check("Deploy deploys every site's Preview, one after another: its link and its Preview project (no Published project made), each queued in turn; one site alone with `site`; one it doesn't have refused; Publish with no domains says so and makes nothing; the bot's words say each link", async () => {
   const n = web.calls.length;
   const r = await post("shop-suite", { ws: WS, action: "deploy" });
   assert.equal(r.status, 200);
-  const prods = SUITE_SITES.map((x) => siteProject(x));
   const previews = SUITE_SITES.map((x) => sitePreview(x));
-  assert.ok(prods.every(Boolean) && previews.every(Boolean), "a Published and a Preview project each, marked for its site");
+  assert.ok(previews.every(Boolean), "a Preview project each, marked for its site");
+  assert.ok(SUITE_SITES.every((x) => !siteProject(x)), "no Published project made");
   const ports = web.projects.filter((p) => p.computerId === "c_boppy").map((p) => p.port);
   assert.equal(new Set(ports).size, ports.length, "a port each, none another project's");
-  for (const p of prods) assert.deepEqual(p.created, { source: "ingot", repo: `${PROJECT}/shop-suite`, name: p.name, port: p.port, deploy: false, public_url: false });
-  // One after another: each site's Published, its link, its Preview, then queued, before the next.
+  // One after another: each site's link, its Preview, then queued, before the next.
   const writes = writesSince(n).map((c) => `${c.method} ${c.path.replace(/[0-9a-f-]{36}/g, "id")}`);
-  assert.deepEqual(writes, Array(4).fill(["POST /api/computers/c_boppy/deploy-projects", "POST /api/computers/c_boppy/public-urls", "POST /api/computers/c_boppy/deploy-projects", "POST /api/computers/c_boppy/deploy-projects/id/deployments"]).flat());
+  assert.deepEqual(writes, Array(4).fill(["POST /api/computers/c_boppy/public-urls", "POST /api/computers/c_boppy/deploy-projects", "POST /api/computers/c_boppy/deploy-projects/id/deployments"]).flat());
   assert.deepEqual(callsSince(n, "POST", /\/deployments$/).map((c) => c.path.split("/")[5]), previews.map((p) => p.id), "each site's Preview, in the order they were added");
-  assert.equal(suite().projectId, prods[0].id, "its own site's Published where it always was");
-  assert.deepEqual(suite().sites.map((x) => x.projectId), prods.slice(1).map((p) => p.id));
+  assert.equal(suite().projectId, undefined, "no Published kept");
+  assert.deepEqual(suite().sites.map((x) => x.projectId), [undefined, undefined, undefined]);
   assert.deepEqual(suite().sites.map((x) => x.preview), previews.slice(1).map((p) => p.name), "each site's link kept as a copy");
   assert.deepEqual(r.body.app.sites.map((x) => [x.name, x.preview.live?.state]), SUITE_SITES.map((x) => [x, "queued"]));
 
@@ -4561,14 +4961,20 @@ await check("Deploy deploys every site's Preview, one after another: each site's
   assert.deepEqual(callsSince(m, "POST", /\/public-urls$/), [], "its link stays");
   assert.equal(sitePreview("shop-suite-api").name, link);
 
-  // Publish with no domains anywhere: refused for each, in words; nothing on Published.
+  // Publish with no domains anywhere: refused for each, in words; nothing on Published, and no Published project made for it.
   m = web.calls.length;
   const said = hear(await H.deployForBot("boppy", "shop-suite", null, undefined, "prod"));
-  assert.match(said, /^Not published: shop-suite.* no domain yet\. Connect one in Your Apps \(Published, Domain, From Cloudflare\), then say publish again\.$/);
+  assert.match(said, /^Published not changed: shop-suite.* no domain yet\. Connect one in Your Apps \(Published, Domain, From Cloudflare\), then say publish again\.$/);
   assert.deepEqual(callsSince(m, "POST", /\/deployments$/), []);
+  assert.deepEqual(callsSince(m, "POST", /\/deploy-projects$/), [], "no Published made");
   const line = hear(H.hostedAppsLine("boppy"));
   for (const [i, x] of SUITE_SITES.entries()) assert.ok(line.includes(`preview at https://${previews[i].name}.orgo.dev`), x);
   assert.ok(!/shop-suite[a-z-]*\.orgo\.dev/.test(line), "no site named on orgo.dev");
+  // (Each site's Published as an older Bops made it with its first Preview: the tests below go on with them, found by their seals.)
+  for (const x of SUITE_SITES) await olderPublished("shop-suite", x);
+  await post("shop-suite", { ws: WS, action: "deploy" });
+  assert.equal(suite().projectId, siteProject("shop-suite").id, "its own site's Published, found");
+  assert.deepEqual(suite().sites.map((x) => x.projectId), SUITE_SITES.slice(1).map((x) => siteProject(x).id));
 });
 
 await check("Each site's own settings, health check, variables, log, deploys and domains (the ones on its port), by `site`: a new port moves only that site's domains; a health path sent as typed, refused before Orgo when it can't be one", async () => {
@@ -4809,12 +5215,33 @@ await check("Removing a site: its domains on its port, then its deploy project, 
   assert.ok(!("sites" in (await H.listApps(WS)).apps.find((a) => a.name === "shop-suite")));
 });
 
+await check("A site's record naming another app's deploy project (a computer's runner keeps a site's project id): removing it takes neither that project nor the domains on its port down, and the site still goes from the app", async () => {
+  const other = recipeProject();
+  assert.ok(other, "the recipe box's Published project");
+  web.domains.push({ id: "cd_recipe_kept", computerId: "c_boppy", domain: "kept.recipes.example", status: "active", target_port: other.port, zone: null, token: "tok-kept" });
+  assert.equal((await post("shop-suite", { ws: WS, action: "addSite", site: "shop-suite-odd" })).status, 200);
+  S.update((st) => {
+    const h = st.workspaces.find((w) => w.id === WS).hostedApps["shop-suite"];
+    h.sites = h.sites.map((x) => (x.name === "shop-suite-odd" ? { ...x, projectId: other.id } : x));
+  });
+  const n = web.calls.length;
+  const r = await post("shop-suite", { ws: WS, action: "removeSite", site: "shop-suite-odd" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(writesSince(n), [], "nothing of another app's taken down");
+  assert.ok(web.projects.some((p) => p.id === other.id) && web.domains.some((d) => d.id === "cd_recipe_kept"));
+  assert.ok(!(suite().sites ?? []).some((x) => x.name === "shop-suite-odd"), "the site gone from the app");
+  web.domains = web.domains.filter((d) => d.id !== "cd_recipe_kept");
+});
+
 await check("Removing an app (the window only): each site's domains and deploy project off its computer, its record gone, its code kept in Ingot unless asked; with repo, its Ingot repo deleted too; not while a task works on it; one Orgo won't take down stops it, kept to try again", async () => {
   const ADMIN = "shop-suite-admin";
   // (Only the recipe box's domains on Boppy's computer: the made-up ones on the next port would be this app's.)
   web.domains = web.domains.filter((d) => d.computerId !== "c_boppy" || d.target_port === recipeProject().port);
   await post("shop-suite", { ws: WS, action: "addSite", site: ADMIN });
   await post("shop-suite", { ws: WS, action: "deploy" });
+  // (Its Published as an older Bops made it with its first Preview, found as the app is read.)
+  await olderPublished("shop-suite", ADMIN);
+  await H.listApps(WS);
   const [own, admin] = [siteProject("shop-suite"), siteProject(ADMIN)];
   const [ownPv, adminPv] = [sitePreview("shop-suite"), sitePreview(ADMIN)];
   const linkOf = (p) => web.urls.find((u) => u.label === p.name);
@@ -4896,11 +5323,11 @@ await check("A bot's computer gone: its apps keep their records and sites' names
     assert.equal(r.status, 200);
     const home = hostedApps()["ivy-site"];
     assert.deepEqual([home.botId, home.computerId, home.lost, home.sites.map((x) => x.name)], ["ivy", "c_boppy", undefined, ["ivy-site-blog"]]);
-    // Each site's Published and Preview, made on its new home.
+    // Each site's Preview, made on its new home (no Published project: that waits for Publish or a domain).
     const ivyRepo = `${PROJECT}/ivy-site`;
     assert.deepEqual(
       web.projects.filter((p) => p.ingot_repo === ivyRepo).map((p) => [p.computerId, L.isLabelOf("prod", p.name, ivyRepo, "ivy-site") || L.isLabelOf("prod", p.name, ivyRepo, "ivy-site-blog") ? "prod" : L.isLabelOf("preview", p.name, ivyRepo, "ivy-site") || L.isLabelOf("preview", p.name, ivyRepo, "ivy-site-blog") ? "preview" : p.name]),
-      [["c_boppy", "prod"], ["c_boppy", "preview"], ["c_boppy", "prod"], ["c_boppy", "preview"]],
+      [["c_boppy", "preview"], ["c_boppy", "preview"]],
     );
     // Gone again, then removed: nothing left to take off a computer.
     for (const p of web.projects.filter((x) => x.ingot_repo === `${PROJECT}/ivy-site`)) web.projects = web.projects.filter((x) => x !== p);
@@ -4936,35 +5363,44 @@ function gate(method, re) {
   return g;
 }
 
-await check("Settings before a site's first deploy: saved, its deploy project is made and changed (nothing deployed), so its first build starts it its own way, and its first deploy uses that project; refused for one whose computer is gone", async () => {
+await check("Settings before a site's first deploy: kept on its record, no project made for them (Published is made only when it's first needed), read back as saved; its first deploy makes its Preview with those commands in its create; Published made later (its variables) has them in its create too, and the record forgets them; refused for one whose computer is gone", async () => {
   suiteAgain();
   assert.equal((await post("shop-suite", { ws: WS, action: "addSite", site: "shop-suite-admin" })).status, 200);
-  const queuedAt = suite().queuedAt;
   let n = web.calls.length;
   const r = await ask(SettingsRoute, "PATCH", "/api/hosted-apps/shop-suite/settings", SUITE, { ws: WS, site: "shop-suite-admin", start: "npm run admin", health: "/up" });
   assert.equal(r.status, 200);
-  const p = siteProject("shop-suite-admin");
-  assert.deepEqual(writesSince(n).map((c) => [c.method, c.path]), [
-    ["POST", "/api/computers/c_boppy/deploy-projects"],
-    ["PATCH", `/api/computers/c_boppy/deploy-projects/${p.id}`],
-  ], "made, then changed");
-  assert.deepEqual(writesSince(n)[1].body, { start_cmd: "npm run admin", health_path: "/up" });
-  assert.deepEqual([p.deployments.length, p.created.deploy], [0, false], "nothing deployed");
-  assert.deepEqual([r.body.settings.start, r.body.settings.health, r.body.settings.port], ["npm run admin", "/up", p.port]);
-  assert.deepEqual(suite().sites, [{ name: "shop-suite-admin", projectId: p.id }], "kept");
-  assert.ok((suite().queuedAt ?? 0) > (queuedAt ?? 0), "the window reads the app again");
+  assert.deepEqual(writesSince(n), [], "nothing made, nothing sent");
+  assert.equal(siteProject("shop-suite-admin"), undefined, "no Published project");
+  assert.deepEqual(r.body.settings, { port: null, install: null, build: null, start: "npm run admin", health: "/up" });
+  assert.deepEqual(suite().sites, [{ name: "shop-suite-admin", settings: { start_cmd: "npm run admin", health_path: "/up" } }], "kept on its record");
+  assert.deepEqual((await H.appSettings(WS, "shop-suite", "shop-suite-admin")).settings, r.body.settings, "read back as saved");
   n = web.calls.length;
   assert.equal((await post("shop-suite", { ws: WS, action: "deploy", site: "shop-suite-admin" })).status, 200);
-  // Its first deploy goes to its Preview, made then with those commands copied once, and built there.
+  // Its first deploy goes to its Preview, made then with those commands in its create (a computer's own sign in
+  // can't change a project after: the same on the Mac), its sign in seeded at its own link, and built there.
   const pv = sitePreview("shop-suite-admin");
   assert.deepEqual(writesSince(n).map((c) => [c.method, c.path]), [
     ["POST", "/api/computers/c_boppy/public-urls"],
     ["POST", "/api/computers/c_boppy/deploy-projects"],
-    ["PATCH", `/api/computers/c_boppy/deploy-projects/${pv.id}`],
     ["POST", `/api/computers/c_boppy/deploy-projects/${pv.id}/deployments`],
   ]);
+  // What a first deploy makes is what each new app takes of its computer's room (NEW_APP_TAKES): no empty Published.
+  const made = writesSince(n).filter((c) => c.method === "POST");
+  assert.deepEqual({ projects: made.filter((c) => c.path === "/api/computers/c_boppy/deploy-projects").length, urls: made.filter((c) => c.path === "/api/computers/c_boppy/public-urls").length }, H.NEW_APP_TAKES);
   assert.deepEqual([pv.start_cmd, pv.health_path], ["npm run admin", "/up"], "built as Published would be");
-  assert.equal(p.deployments.length, 0, "Published untouched");
+  const link = web.urls.find((u) => u.label === pv.name);
+  assert.ok(link, "its link");
+  assert.deepEqual([pv.created.start_cmd, pv.created.health_path, pv.created.env?.AUTH_URL, pv.created.env?.AUTH_TRUST_HOST], ["npm run admin", "/up", `https://${link.label}.orgo.dev`, "true"], "in the create, with its sign in seeds");
+  assert.equal(siteProject("shop-suite-admin"), undefined, "still no Published project");
+  // Its Published's variables are a first need of it (Orgo keeps them only on a project): made with the saved settings.
+  n = web.calls.length;
+  assert.deepEqual((await ask(EnvRoute, "PATCH", "/api/hosted-apps/shop-suite/env", SUITE, { ws: WS, site: "shop-suite-admin", env: { MODE: "live" } })).body, { env: ["MODE"] });
+  const p = siteProject("shop-suite-admin");
+  assert.ok(p, "Published made");
+  assert.deepEqual(writesSince(n).map((c) => [c.method, c.path]), [["POST", "/api/computers/c_boppy/deploy-projects"]], "made with them, nothing changed after");
+  assert.deepEqual([p.created.start_cmd, p.created.health_path, p.created.public_url, p.created.deploy], ["npm run admin", "/up", false, false]);
+  assert.equal(p.deployments.length, 0, "nothing deployed on Published");
+  assert.deepEqual(suite().sites, [{ name: "shop-suite-admin", projectId: p.id, preview: pv.name }], "the record forgets them: they're on its project");
   S.update((s) => (s.workspaces.find((w) => w.id === WS).hostedApps["shop-suite"] = { botId: "boppy", computerId: "c_gone", lost: 1, sites: [{ name: "shop-suite-admin" }] }));
   n = web.calls.length;
   const lost = await ask(SettingsRoute, "PATCH", "/api/hosted-apps/shop-suite/settings", SUITE, { ws: WS, start: "npm start" });
@@ -4972,7 +5408,34 @@ await check("Settings before a site's first deploy: saved, its deploy project is
   assert.deepEqual(writesSince(n), []);
 });
 
-await check("One thing at a time on an app: Remove app and Remove site refused while a deploy of it is being sent (nothing left on the web that Bops doesn't keep); variables saved before a first deploy wait for the deploy and go to the project it made (one a site); a deploy or a new site refused while it's being removed", async () => {
+await check("Published's port saved before it has a project: refused at once when something on its computer serves it already; taken by the time Published is made, said and nothing made, never another port in silence", async () => {
+  suiteAgain();
+  assert.equal((await post("shop-suite", { ws: WS, action: "addSite", site: "shop-suite-admin" })).status, 200);
+  // A port another project on its computer uses: refused as Orgo refuses one for a project, nothing kept.
+  const theirs = { id: randomUUID(), computerId: "c_boppy", name: "another-app", port: 4910, source: "ingot", ingot_repo: `${PROJECT}/another-app`, ingot_at: null, url: null, deployments: [] };
+  web.projects.push(theirs);
+  forgetListed();
+  let n = web.calls.length;
+  const taken = await ask(SettingsRoute, "PATCH", "/api/hosted-apps/shop-suite/settings", SUITE, { ws: WS, site: "shop-suite-admin", port: 4910 });
+  assert.deepEqual([taken.status, taken.body.error], [409, "Another app on this computer uses that port. Pick another."]);
+  assert.deepEqual(writesSince(n), []);
+  assert.equal(suite().sites[0].settings, undefined, "nothing kept");
+  // A free one: kept on the record. Something else on its computer takes it before Published is made.
+  const r = await ask(SettingsRoute, "PATCH", "/api/hosted-apps/shop-suite/settings", SUITE, { ws: WS, site: "shop-suite-admin", port: 4920 });
+  assert.deepEqual([r.status, r.body.settings?.port], [200, 4920]);
+  theirs.port = 4920;
+  forgetListed();
+  n = web.calls.length;
+  const made = await ask(EnvRoute, "PATCH", "/api/hosted-apps/shop-suite/env", SUITE, { ws: WS, site: "shop-suite-admin", env: { MODE: "live" } });
+  assert.deepEqual([made.status, made.body.error], [409, "Port 4920 is in use on its computer. Change Published's port in Settings."]);
+  assert.equal(siteProject("shop-suite-admin"), undefined, "no Published made on another port");
+  assert.deepEqual(writesSince(n), [], "nothing made");
+  assert.deepEqual(suite().sites[0].settings, { port: 4920 }, "the saved port stays, said");
+  web.projects = web.projects.filter((p) => p !== theirs);
+  forgetListed();
+});
+
+await check("One thing at a time on an app: Remove app and Remove site refused while a deploy of it is being sent (nothing left on the web that Bops doesn't keep); Published's variables saved before a first deploy wait for the deploy, then make that site's Published with them; a deploy or a new site refused while it's being removed", async () => {
   suiteAgain();
   for (const site of ["shop-suite-admin", "shop-suite-api"]) assert.equal((await post("shop-suite", { ws: WS, action: "addSite", site })).status, 200);
   web.domains = web.domains.filter((d) => d.computerId !== "c_boppy" || d.target_port === recipeProject().port);
@@ -4992,9 +5455,10 @@ await check("One thing at a time on an app: Remove app and Remove site refused w
   assert.equal((await sending).status, 200);
   assert.deepEqual((await env).body, { env: ["API_KEY"] });
   const three = ["shop-suite", "shop-suite-admin", "shop-suite-api"];
-  assert.ok(three.every((x) => siteProject(x) && sitePreview(x)) && suiteProjects().length === 6, "a Published and a Preview a site, no more");
-  assert.deepEqual([suite().projectId, ...suite().sites.map((x) => x.projectId)], three.map((x) => siteProject(x).id), "each one's Published kept");
-  assert.deepEqual([...web.envs.get(siteProject("shop-suite-api").id).keys()], ["API_KEY"], "on the project it deploys");
+  // (A Preview a site; the variables, Published's, made that site's Published once the deploy was sent: no more.)
+  assert.ok(three.every((x) => sitePreview(x)) && siteProject("shop-suite-api") && suiteProjects().length === 4, "a Preview a site, and one Published for its variables, no more");
+  assert.deepEqual([suite().projectId, ...suite().sites.map((x) => x.projectId)], [undefined, undefined, siteProject("shop-suite-api").id], "that one's Published kept");
+  assert.deepEqual([...web.envs.get(siteProject("shop-suite-api").id).keys()], ["API_KEY"], "on the project it publishes");
 
   const r = gate("DELETE", /\/deploy-projects\/[^/]+$/);
   const going = ask(AppRoute, "DELETE", "/api/hosted-apps/shop-suite", SUITE, { ws: WS });
@@ -5004,7 +5468,7 @@ await check("One thing at a time on an app: Remove app and Remove site refused w
     const x = await post("shop-suite", body);
     assert.deepEqual([x.status, x.body.error], [409, "It's being removed."], JSON.stringify(body));
   }
-  assert.equal((await H.deployForBot("boppy", "shop-suite", null)), "Not deployed: It's being removed.");
+  assert.equal((await H.deployForBot("boppy", "shop-suite", null)), "Preview of shop-suite not changed: It's being removed. Nothing went live.");
   assert.deepEqual(writesSince(m), []);
   r.open();
   assert.equal((await going).status, 200);
@@ -5043,6 +5507,9 @@ await check("An app moved off a computer that's still up (its bot on another one
   web.domains = web.domains.filter((d) => d.computerId !== "c_boppy" || d.target_port === recipeProject().port);
   await post("shop-suite", { ws: WS, action: "addSite", site: "shop-suite-admin" });
   assert.equal((await post("shop-suite", { ws: WS, action: "deploy" })).status, 200);
+  // (Each site's Published as an older Bops made it with its first Preview, found as the app is read.)
+  for (const x of ["shop-suite", "shop-suite-admin"]) await olderPublished("shop-suite", x);
+  await H.listApps(WS);
   const [own, admin] = [siteProject("shop-suite"), siteProject("shop-suite-admin")];
   const [ownPv, adminPv] = [sitePreview("shop-suite"), sitePreview("shop-suite-admin")];
   const had = S.getState().bots.find((b) => b.id === "boppy").computerId;
@@ -5092,6 +5559,9 @@ await check("Remove site and Remove app take what Bops set in the user's Cloudfl
   web.domains = web.domains.filter((d) => d.computerId !== "c_boppy" || d.target_port === recipeProject().port);
   await post("shop-suite", { ws: WS, action: "addSite", site: "shop-suite-admin" });
   assert.equal((await post("shop-suite", { ws: WS, action: "deploy" })).status, 200);
+  // (Each site's Published as an older Bops made it with its first Preview, found as the app is read.)
+  for (const x of ["shop-suite", "shop-suite-admin"]) await olderPublished("shop-suite", x);
+  await H.listApps(WS);
   const [own, admin] = [siteProject("shop-suite"), siteProject("shop-suite-admin")];
   const [ownPv, adminPv] = [sitePreview("shop-suite"), sitePreview("shop-suite-admin")];
   const linkOf = (p) => web.urls.find((u) => u.label === p.name).id;
@@ -5274,6 +5744,8 @@ await check("Two marked links for one site (two Macs at once): the older is its 
   notesAgain();
   web.urls = web.urls.filter((u) => !L.isLabelOf("preview", u.label, NOTES_REPO, "field-notes"));
   assert.equal((await post("field-notes", { ws: WS, action: "deploy" })).status, 200);
+  // (Its Published as an older Bops made it with its first Preview.)
+  if (!prodProject("field-notes")) await olderPublished("field-notes");
   const mine = notesLink();
   const other = L.newLabel("preview", NOTES_REPO, "field-notes");
   web.urls.push({ id: randomUUID(), computerId: "c_boppy", label: other, port: 3150, created_at: new Date(Date.now() + 60_000).toISOString(), owned: false });
@@ -6633,6 +7105,628 @@ await check("Cleanups: a bot whose Works on moves off the app has its copy's Loc
     s.chats = s.chats.filter((c) => c.id !== botChatId("sam") && c.id !== botChatId("kim"));
   });
   for (const d of [...boppy.folders.keys()]) if (d.startsWith(TEAM_DIR)) boppy.folders.delete(d);
+});
+
+/* ---------------- How many more apps each computer has room for ---------------- */
+
+await check("A computer's room for more apps (roomOf): its deploy projects and public URLs against their caps, each new app taking what a first deploy makes (1 project, 1 public URL: its Preview, Published made only when first needed); the URLs said when they run out first; no line with no cap or a cap orgo-web doesn't say", () => {
+  assert.deepEqual(H.NEW_APP_TAKES, { projects: 1, urls: 1 }, "the Preview's link and project, no empty Published");
+  const urls = (n, limit = 10) => ({ enabled: true, limit, public_urls: Array.from({ length: n }, (_, i) => ({ id: `u${i}` })) });
+  const projects = (n, limit = 10) => ({ limit, projects: Array.from({ length: n }, (_, i) => ({ id: `p${i}` })) });
+  assert.deepEqual(H.roomOf(projects(6), urls(3)), { used: 6, limit: 10, urlsUsed: 3, urlsLimit: 10, apps: 4 });
+  assert.deepEqual(H.roomOf(projects(8), urls(3)), { used: 8, limit: 10, urlsUsed: 3, urlsLimit: 10, apps: 2 });
+  assert.deepEqual(H.roomOf(projects(9), urls(3)).apps, 1, "one project left: room for one more");
+  assert.deepEqual(H.roomOf(projects(10), urls(3)).apps, 0);
+  assert.deepEqual(H.roomOf(projects(8, 5), urls(0)), { used: 8, limit: 5, urlsUsed: 0, urlsLimit: 10, apps: 0 }, "past its cap (a cap lowered since): full, never less than none");
+  assert.deepEqual(H.roomOf(projects(2), urls(8)), { used: 2, limit: 10, urlsUsed: 8, urlsLimit: 10, apps: 2, urlsFirst: true }, "the public URLs run out first");
+  assert.deepEqual(H.roomOf(projects(2), urls(10)), { used: 2, limit: 10, urlsUsed: 10, urlsLimit: 10, apps: 0, urlsFirst: true });
+  assert.deepEqual(H.roomOf(projects(4), { enabled: false, public_urls: [] }), { used: 4, limit: 10, urlsUsed: 0, urlsLimit: -1, apps: 6 }, "public URLs not open there: no cap of theirs");
+  assert.deepEqual(H.roomOf(projects(40, -1), urls(9)), { used: 40, limit: -1, urlsUsed: 9, urlsLimit: 10, apps: 1, urlsFirst: true }, "projects with no cap: the URLs alone");
+  assert.equal(H.roomOf(projects(4, -1), urls(9, -1)), null, "no cap at all: no line");
+  assert.equal(H.roomOf({ projects: [] }, urls(0)), null, "an orgo-web that doesn't say the projects' cap (or a computer that can't host): no line");
+  assert.deepEqual(H.roomOf(projects(0, 0), urls(0)).apps, 0, "a cap of none: full");
+  // What each new app takes is what's counted (a first deploy making two projects would leave room for half as many).
+  assert.deepEqual(H.roomOf(projects(6), urls(3), { projects: 2, urls: 1 }).apps, 2);
+  assert.deepEqual(H.roomOf(projects(9), urls(3), { projects: 2, urls: 1 }).apps, 0, "one project left, two taken: full");
+});
+
+await check("roomOn reads each list once (kept a while), the room is in the Apps page's answer for every computer the apps are on and the main bot's (named for its bot), read again once a left over is removed; a failed read is no line and isn't kept; none with no cap or hosting closed", async () => {
+  const name = Object.entries(hostedApps()).find(([, h]) => h.computerId === "c_boppy" && !h.lost && !h.sites)?.[0];
+  assert.ok(name, "an app on Boppy's computer");
+  const on = (c) => [web.projects.filter((p) => p.computerId === c).length, web.urls.filter((u) => u.computerId === c).length];
+  const want = (c) => H.roomOf({ limit: 10, projects: Array(on(c)[0]).fill(0) }, { enabled: true, limit: web.urlLimit, public_urls: Array(on(c)[1]).fill(0) });
+  const urlLimit = web.urlLimit;
+  web.projectLimit = 10;
+  try {
+    globalThis.bopsRooms.clear();
+    const n = web.calls.length;
+    const r1 = await H.roomOn(WS, "c_boppy");
+    assert.deepEqual(r1, want("c_boppy"));
+    assert.deepEqual(r1.used, on("c_boppy")[0]);
+    assert.deepEqual(await H.roomOn(WS, "c_boppy"), r1);
+    assert.equal(callsSince(n, "GET", /\/c_boppy\/deploy-projects$/).length, 1, "the projects once");
+    assert.equal(callsSince(n, "GET", /\/c_boppy\/public-urls$/).length, 1, "the public URLs once");
+    // The Apps page: each computer the apps are on, the main bot's first, named for its bot.
+    forgetListed();
+    const a = await H.listApps(WS);
+    const boppyRoom = a.room.find((r) => r.computerId === "c_boppy");
+    assert.deepEqual(boppyRoom, { ...r1, computerId: "c_boppy", bot: "Boppy", main: true });
+    assert.equal(a.room[0].computerId, "c_boppy", "the main bot's first");
+    for (const r of a.room) assert.ok(Object.values(hostedApps()).some((h) => h.computerId === r.computerId && !h.lost) || r.main, `${r.computerId}: an apps' computer`);
+    assert.ok(!a.room.some((r) => Object.values(hostedApps()).some((h) => h.lost && h.computerId === r.computerId && !Object.values(hostedApps()).some((x) => !x.lost && x.computerId === r.computerId))), "none for a computer that's gone");
+    // A left over made on Orgo's own pages: said once the room is read again; removed here, it's read again at once.
+    const extra = { id: "p_room_left", computerId: "c_boppy", name: "roomleftover1", port: 3987, source: "ingot", ingot_repo: `${PROJECT}/${name}`, ingot_at: null, url: null, deployments: [], created: {} };
+    web.projects.push(extra);
+    assert.deepEqual(await H.roomOn(WS, "c_boppy"), r1, "kept a while");
+    globalThis.bopsRooms.clear();
+    const more = await H.roomOn(WS, "c_boppy");
+    assert.equal(more.used, r1.used + 1);
+    const left = await post(name, { ws: WS, action: "removeLeftOver", project: extra.id });
+    assert.equal(left.status, 200, JSON.stringify(left.body));
+    assert.ok(!web.projects.some((p) => p.id === extra.id), "removed");
+    assert.deepEqual(await H.roomOn(WS, "c_boppy"), r1, "read again after the left over went");
+    // A read that fails: no line (never the number before), and not kept: the next read has it.
+    globalThis.bopsRooms.clear();
+    web.projectsDown = true;
+    assert.equal(await H.roomOn(WS, "c_boppy"), null);
+    forgetListed();
+    assert.equal((await H.listApps(WS)).room?.find((r) => r.computerId === "c_boppy"), undefined, "no line on the page");
+    web.projectsDown = false;
+    assert.deepEqual(await H.roomOn(WS, "c_boppy"), r1, "the failure wasn't kept");
+    // No cap on either: no line.
+    globalThis.bopsRooms.clear();
+    web.projectLimit = -1;
+    web.urlLimit = -1;
+    assert.equal(await H.roomOn(WS, "c_boppy"), null);
+    forgetListed();
+    assert.equal((await H.listApps(WS)).room, undefined, "nothing on the page");
+    // An orgo-web that says no cap of the projects' (the fake's own default): none either.
+    globalThis.bopsRooms.clear();
+    web.projectLimit = undefined;
+    web.urlLimit = urlLimit;
+    assert.equal(await H.roomOn(WS, "c_boppy"), null);
+    // Hosting closed: none.
+    globalThis.bopsRooms.clear();
+    web.projectLimit = 10;
+    web.closed = true;
+    assert.equal(await H.roomOn(WS, "c_boppy"), null);
+    web.closed = false;
+    assert.equal(await H.roomOn(WS, "c_boppy"), null, "an answer is kept a while, as any is");
+    globalThis.bopsRooms.clear();
+    assert.deepEqual(await H.roomOn(WS, "c_boppy"), r1, "then read again");
+  } finally {
+    web.projectLimit = undefined;
+    web.projectsDown = false;
+    web.closed = false;
+    web.urlLimit = urlLimit;
+    globalThis.bopsRooms.clear();
+  }
+});
+
+await check("While work on one of the workspace's apps is under way (a left over being removed), a computer's room is read each time and never kept: the page's read as the app's stamp moves says the left over gone, never the room kept from before", async () => {
+  const name = Object.entries(hostedApps()).find(([, h]) => h.computerId === "c_boppy" && !h.lost && !h.sites)?.[0];
+  assert.ok(name, "an app on Boppy's computer");
+  web.projectLimit = 10;
+  const extra = { id: "p_room_mid", computerId: "c_boppy", name: "roommidway1", port: 3988, source: "ingot", ingot_repo: `${PROJECT}/${name}`, ingot_at: null, url: null, deployments: [], created: {} };
+  let go;
+  const gate = new Promise((r) => (go = r));
+  try {
+    globalThis.bopsRooms.clear();
+    const before = await H.roomOn(WS, "c_boppy");
+    web.projects.push(extra);
+    globalThis.bopsRooms.clear();
+    const withIt = await H.roomOn(WS, "c_boppy");
+    assert.equal(withIt.used, before.used + 1, "the left over counted, and kept");
+    const kept = globalThis.bopsRooms.get(`${WS}/c_boppy`);
+    // Its removal held right after Orgo took the project down, before the work on the app ends.
+    let removed = false;
+    let holding = null;
+    web.hold = async (m, path) => {
+      if (m === "DELETE" && path.endsWith(`/deploy-projects/${extra.id}`)) removed = true;
+      else if (removed && !holding) {
+        holding = `${m} ${path}`;
+        await gate;
+      }
+    };
+    const going = post(name, { ws: WS, action: "removeLeftOver", project: extra.id });
+    for (let i = 0; !holding && i < 300; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(holding, "the removal reached Orgo and is still under way");
+    assert.ok(!web.projects.some((p) => p.id === extra.id), "gone from Orgo");
+    const n = web.calls.length;
+    const mid = await H.roomOn(WS, "c_boppy");
+    assert.deepEqual(mid, before, "read again, the left over gone, though the room was read under 30 seconds ago");
+    assert.equal(callsSince(n, "GET", /\/c_boppy\/deploy-projects$/).length, 1, "read from Orgo");
+    assert.equal(globalThis.bopsRooms.get(`${WS}/c_boppy`), kept, "and not kept");
+    const again = web.calls.length;
+    assert.deepEqual(await H.roomOn(WS, "c_boppy"), before);
+    assert.equal(callsSince(again, "GET", /\/c_boppy\/deploy-projects$/).length, 1, "each time while it's under way");
+    go();
+    const left = await going;
+    assert.equal(left.status, 200, JSON.stringify(left.body));
+    assert.equal(globalThis.bopsRooms.size, 0, "everything kept dropped once it ends");
+    const after = web.calls.length;
+    assert.deepEqual(await H.roomOn(WS, "c_boppy"), before);
+    assert.deepEqual(await H.roomOn(WS, "c_boppy"), before);
+    assert.equal(callsSince(after, "GET", /\/c_boppy\/deploy-projects$/).length, 1, "kept again once nothing is under way");
+  } finally {
+    go();
+    web.hold = null;
+    web.projects = web.projects.filter((p) => p.id !== extra.id);
+    web.projectLimit = undefined;
+    globalThis.bopsRooms.clear();
+  }
+});
+
+await check("What members see of each computer's room (appsForMembers.room): keyed by its room key (never its id, nor its group's key, which a rename takes), the numbers, the apps on it by name, its bot's id; a change of room is written at once, the same room isn't; a computer whose room can't be read has none; none for one that's gone", async () => {
+  const F = await import(pathToFileURL(`${root}/lib/server/apps-for-members.ts`).href);
+  const { groupKeyOf, roomKeyOf } = await import(pathToFileURL(`${root}/cloud/group-key.ts`).href);
+  const app = (name, hosting = { botId: "boppy", computerId: "c_secret" }) => ({ name, head: "cs-2", updatedAt: 9, hosting, serving: null, live: null, preview: { projectId: "p_secret", url: null, label: null, serving: null, live: null } });
+  let room = { used: 6, limit: 10, urlsUsed: 3, urlsLimit: 10, apps: 2, bot: "boppy" };
+  const asked = [];
+  const apps = [app("room-b"), app("room-a"), app("room-gone", { botId: "boppy", computerId: "c_gone", lost: 1 })];
+  const readers = () => ({
+    list: async () => ({ apps }),
+    commits: async () => ({ commits: [], head: null, next: null }),
+    settings: async () => ({ url: null, settings: null, env: [], deploys: [] }),
+    owned: async () => ({ owned: [] }),
+    password: async () => ({ on: false }),
+    room: async (_ws, c) => {
+      asked.push(c);
+      if (room instanceof Error) throw room;
+      return room;
+    },
+  });
+  const ws = () => S.getState().workspaces.find((w) => w.id === WS);
+  const keptHosted = ws().hostedApps;
+  S.update((s) => {
+    const w = s.workspaces.find((x) => x.id === WS);
+    w.hostedApps = { ...w.hostedApps, "room-a": { botId: "boppy", computerId: "c_secret" }, "room-b": { botId: "boppy", computerId: "c_secret" }, "room-gone": { botId: "boppy", computerId: "c_gone", lost: 1 } };
+    w.memberAccess = { "tom@orgo.ai": { others: "none", bots: {}, apps: "read", at: 1 } };
+    delete w.appsForMembers;
+  });
+  try {
+    const key = roomKeyOf(WS, "c_secret");
+    let t = 50_000;
+    await F.seeApps(WS, undefined, readers(), () => t);
+    assert.deepEqual(ws().appsForMembers.room, { [key]: { used: 6, limit: 10, urlsUsed: 3, urlsLimit: 10, apps: 2, appNames: ["room-a", "room-b"], bot: "boppy" } });
+    assert.deepEqual(asked, ["c_secret"], "the gone one's computer never asked");
+    const text = JSON.stringify(ws().appsForMembers);
+    for (const hidden of ["c_secret", "c_gone", "p_secret", groupKeyOf(WS, "c_secret")]) assert.ok(!text.includes(hidden), `"${hidden}" isn't kept`);
+    assert.match(key, /^r[0-9a-f]{16}$/, "never shaped as a group's key (lib/server/change-acts.ts renames a group only by one)");
+    // The same room, within the hour: not written again.
+    t += 1_000;
+    await F.seeApps(WS, undefined, readers(), () => t);
+    assert.equal(ws().appsForMembers.at, 50_000);
+    // The room changed (two more deploys made elsewhere): written at once, as any change of what's shown is.
+    room = { used: 10, limit: 10, urlsUsed: 4, urlsLimit: 10, apps: 0, bot: "boppy" };
+    t += 1_000;
+    await F.seeApps(WS, undefined, readers(), () => t);
+    assert.equal(ws().appsForMembers.at, t);
+    assert.deepEqual(ws().appsForMembers.room[key], { used: 10, limit: 10, urlsUsed: 4, urlsLimit: 10, apps: 0, appNames: ["room-a", "room-b"], bot: "boppy" });
+    // URLs first, and the bot unknown: said as such.
+    room = { used: 2, limit: 10, urlsUsed: 10, urlsLimit: 10, apps: 0, urlsFirst: true };
+    t += 1_000;
+    await F.seeApps(WS, undefined, readers(), () => t);
+    assert.deepEqual(ws().appsForMembers.room[key], { used: 2, limit: 10, urlsUsed: 10, urlsLimit: 10, apps: 0, urlsFirst: true, appNames: ["room-a", "room-b"] });
+    // A room that can't be read (or has no line): none, never the number before.
+    for (const no of [null, new Error("Orgo didn't answer")]) {
+      room = { used: 6, limit: 10, urlsUsed: 3, urlsLimit: 10, apps: 2 };
+      t += 1_000;
+      await F.seeApps(WS, undefined, readers(), () => t);
+      assert.ok(ws().appsForMembers.room, "a room again");
+      room = no;
+      t += 1_000;
+      await F.seeApps(WS, undefined, readers(), () => t);
+      assert.equal(ws().appsForMembers.room, undefined, String(no));
+      assert.equal(ws().appsForMembers.at, t, "written: what's shown changed");
+    }
+  } finally {
+    S.update((s) => {
+      const w = s.workspaces.find((x) => x.id === WS);
+      w.hostedApps = keptHosted;
+      delete w.memberAccess;
+      delete w.appsForMembers;
+    });
+  }
+});
+
+/* ---------------- A member's job on the app's own computer (cloud/turns.ts takeAppJob, runner-chat.ts runnerJob) ---------------- */
+
+// This Bops as the app's computer's runner: its computer's own Orgo key in a file only it can read (runner-key.ts), which
+// Orgo's profile says is that computer's, and no identity here (as test-computer-task.mjs runs one).
+const RK = await import(pathToFileURL(`${root}/lib/server/runner-key.ts`).href);
+const OA = await import(pathToFileURL(`${root}/lib/server/orgo-auth.ts`).href);
+const runnerDir = join(scratch, "runner-key");
+mkdirSync(runnerDir, { mode: 0o700 });
+writeFileSync(join(runnerDir, ".orgo-secrets.env"), `export ORGO_API_KEY=${ORGO_KEY}\n`, { mode: 0o600 });
+const asRunner = (computerId = "c_boppy") => {
+  RK.runnerKeyForTests.files([join(runnerDir, ".orgo-secrets.env")]);
+  OA.orgoAuthForTests.authFile(join(runnerDir, "auth"));
+  OA.orgoAuthForTests.profile(async () => ({ status: 200, body: { api_key: { scope: "computer", computer_id: process.env.BOPS_RUNNER_COMPUTER } } }));
+  Object.assign(process.env, { BOPS_RUNNER_IDENTITY: "0", BOPS_RUNNER: "1", BOPS_RUNNER_COMPUTER: computerId });
+};
+const asMac = () => {
+  for (const k of ["BOPS_RUNNER", "BOPS_RUNNER_COMPUTER", "BOPS_RUNNER_IDENTITY"]) delete process.env[k];
+  RK.runnerKeyForTests.files(undefined);
+  OA.orgoAuthForTests.authFile(undefined);
+  OA.orgoAuthForTests.profile(undefined);
+  OA.orgoAuthForTests.reset();
+  globalThis.bopsOrgoKey = ORGO_KEY;
+};
+const DEMO = "demo-app";
+const DEMO_REPO = `${PROJECT}/${DEMO}`;
+const demo = () => hostedApps()[DEMO];
+const demoProjects = () => web.projects.filter((p) => p.ingot_repo === DEMO_REPO);
+const job = (j, by = "Sam") => H.appJob("boppy", { app: DEMO, ...j }, by).then(hear);
+
+await check("A member's job on the app's own computer (appJob), each kind on its runner: Update preview makes its Preview alone, settings go on the Preview, Go back on the Preview only, a domain of its own workspace's from its computer's own list (Published made for it then), Publish, a left over by the name members see; a kind it doesn't know and another computer's app do nothing; Orgo not taking this computer's sign in yet is said plainly", async () => {
+  central.repos.set(DEMO_REPO, { created_by: { id: "u_alex", name: "Alex" }, created_at: iso(), changesets: [] });
+  commit(DEMO, "A demo", { id: "boppy", name: "Boppy" });
+  S.update((s) => {
+    const w = s.workspaces.find((x) => x.id === WS);
+    w.hostedApps[DEMO] = { botId: "boppy", computerId: "c_boppy" };
+    w.hostedApps["ivy-page"] = { botId: "ivy", computerId: "c_ivy" };
+  });
+  web.liveAtOnce = true;
+  asRunner();
+  try {
+    let n = web.calls.length;
+    assert.deepEqual(await job({ act: "renameApp", to: "shop" }), { ok: false, said: "This computer's Bops doesn't know how to do that yet." });
+    assert.deepEqual(await H.appJob("boppy", { act: "deploy", app: "ivy-page" }, "Sam"), { ok: false, said: "ivy-page lives on another computer, not this one, so nothing of it was changed here." });
+    assert.deepEqual(writesSince(n), [], "nothing done");
+
+    // Update preview: its Preview alone, no Published project: what a new app takes of its computer's room (NEW_APP_TAKES).
+    n = web.calls.length;
+    assert.deepEqual(await job({ act: "deploy" }), { ok: true, said: "Deploying demo-app to its preview." });
+    const pv = previewProject(DEMO);
+    assert.ok(pv && !prodProject(DEMO) && demoProjects().length === 1, "its Preview alone");
+    const made = writesSince(n).filter((c) => c.method === "POST");
+    assert.deepEqual({ projects: made.filter((c) => c.path === "/api/computers/c_boppy/deploy-projects").length, urls: made.filter((c) => c.path === "/api/computers/c_boppy/public-urls").length }, H.NEW_APP_TAKES);
+    assert.equal(demo().preview, pv.name, "its label kept, as a runner may");
+    // Settings: on its Preview.
+    n = web.calls.length;
+    assert.deepEqual(await job({ act: "settings", build: "npm run build" }), { ok: true, said: "Changed the settings of demo-app's preview." });
+    assert.deepEqual(writesSince(n).map((c) => [c.method, c.path, c.body]), [["PATCH", `/api/computers/c_boppy/deploy-projects/${pv.id}`, { build_cmd: "npm run build" }]]);
+    // Go back: a deploy that isn't one of the Preview's is said as the owner's Mac says it.
+    assert.deepEqual(await job({ act: "rollback", deployment: "d_not_its" }), { ok: false, said: "Members roll back its preview only. Ask Alex to roll back what's published." });
+    // An orgo-web that doesn't say the workspace's domains to this computer yet (before W2): said plainly, before
+    // anything is made for it (no empty Published left behind).
+    web.ownedHidden = true;
+    n = web.calls.length;
+    assert.deepEqual(await job({ act: "domain", zone: ZONE, subdomain: "demo" }), { ok: false, said: "Orgo doesn't let this computer do this yet." });
+    assert.ok(!prodProject(DEMO), "no Published made for it");
+    assert.deepEqual(writesSince(n), [], "nothing written");
+    web.ownedHidden = false;
+    // A domain of the workspace's own: from this computer's own list (owned_domains), never the workspace's (a computer
+    // may not read that one); Published is made for it, its first need. The domain it pointed, by name, for its act row.
+    n = web.calls.length;
+    const pointed = await job({ act: "domain", zone: ZONE, subdomain: "demo" });
+    assert.deepEqual(pointed, { ok: true, said: "Pointed demo.acme.example at demo-app.", domain: "demo.acme.example" });
+    assert.ok(prodProject(DEMO), "Published made for its domain");
+    assert.ok(!web.calls.slice(n).some((c) => /^\/api\/projects\/[^/]+\/domains/.test(c.path)), "the workspace's bought domains never asked for");
+    assert.ok(web.domains.some((d) => d.domain === "demo.acme.example" && d.target_port === prodProject(DEMO).port), "on Published's port");
+    // A zone this computer's list doesn't have: Orgo's list is what it goes by.
+    n = web.calls.length;
+    assert.deepEqual(await job({ act: "domain", zone: "00000000-0000-4000-8000-000000000000" }), { ok: false, said: "That isn't one of this workspace's domains." });
+    assert.deepEqual(writesSince(n), [], "nothing written");
+    // Publish: what its Preview serves goes on Published (its domain is there, pending).
+    n = web.calls.length;
+    assert.deepEqual(await job({ act: "deploy", env: "prod" }), { ok: true, said: "Publishing demo-app, what its preview serves." });
+    assert.deepEqual(callsSince(n, "POST", /\/deployments$/).map((c) => c.path.split("/")[5]), [prodProject(DEMO).id]);
+    // On GitHub with no bot here given the GitHub key: said, nothing sent.
+    const keys = structuredClone(S.getState().bots.find((b) => b.id === "boppy").keys);
+    S.update((s) => {
+      s.workspaces.find((w) => w.id === WS).hostedApps[DEMO].github = { repo: "acme/demo", branch: "main", path: "" };
+      s.bots.find((b) => b.id === "boppy").keys = [];
+    });
+    n = web.calls.length;
+    assert.deepEqual(await job({ act: "deploy", env: "prod" }), { ok: false, said: "Boppy has no GitHub key on this computer, so demo-app wasn't sent to GitHub. Give it the GitHub key in Keys, then try again." });
+    assert.deepEqual(writesSince(n), []);
+    S.update((s) => {
+      delete s.workspaces.find((w) => w.id === WS).hostedApps[DEMO].github;
+      s.bots.find((b) => b.id === "boppy").keys = keys;
+    });
+    // A left over, by the name members see it by (an old staging project of its repo): its id found here.
+    const old = { id: randomUUID(), computerId: "c_boppy", name: "demo-app-staging", port: 3199, source: "ingot", ingot_repo: DEMO_REPO, ingot_at: null, url: null, deployments: [] };
+    web.projects.push(old);
+    assert.deepEqual(await job({ act: "removeLeftOver", leftOver: "demo-app-staging" }), { ok: true, said: "Removed the left over demo-app-staging." });
+    assert.ok(!web.projects.includes(old), "off its computer");
+    assert.deepEqual(await job({ act: "removeLeftOver", leftOver: "demo-app-staging" }), { ok: false, said: "demo-app-staging isn't left over on its computer any more." });
+    // Orgo not taking this computer's own sign in for it yet (an orgo-web before E8): said plainly; its own domain rule in its words.
+    web.connectRefuse = { status: 403, body: { error: "Computer keys can't do that.", code: "computer_key" } };
+    assert.deepEqual(await job({ act: "domain", zone: ZONE, subdomain: "shop" }), { ok: false, said: "Orgo doesn't let this computer do this yet." });
+    web.connectRefuse = { status: 403, body: { error: "Not that one.", code: "computer_domain_scope" } };
+    assert.deepEqual(await job({ act: "domain", zone: ZONE, subdomain: "shop" }), { ok: false, said: "Orgo lets this computer point only its workspace's own domains at its apps." });
+    web.connectRefuse = null;
+  } finally {
+    asMac();
+    web.liveAtOnce = false;
+  }
+});
+
+await check("A co-owner's jobs on the app's own computer: its Preview's password made new, off and on, and its variables applied (what's published built again); another computer's app left alone (put back: test-app-restore.mjs)", async () => {
+  web.liveAtOnce = true;
+  web.passwords = true;
+  asRunner();
+  try {
+    const link = () => web.urls.find((u) => u.label === previewProject(DEMO).name);
+    const before = link().password;
+    const r = await job({ act: "password", to: "new" });
+    assert.deepEqual(r, { ok: true, said: "The preview of demo-app has a new password. It's in Your Apps." });
+    assert.ok(link().password && link().password !== before, "a new one on its link");
+    assert.ok(!JSON.stringify(r).includes(link().password), "the password itself never in what's said");
+    assert.deepEqual(await job({ act: "password", to: "off" }), { ok: true, said: "The preview of demo-app has no password now, so anyone with its link can open it." });
+    assert.ok(!link().password, "off");
+    assert.equal((await job({ act: "password", to: "on" })).ok, true);
+    assert.ok(link().password, "on again");
+    assert.equal((await job({ act: "password", to: "sideways" })).ok, false);
+    // Apply variables: what Published serves, built again, on Published alone.
+    let n = web.calls.length;
+    assert.deepEqual(await job({ act: "reapply" }), { ok: true, said: "Building what demo-app has published again, with its variables as they are now." });
+    assert.deepEqual(callsSince(n, "POST", /\/deployments$/).map((c) => c.path.split("/")[5]), [prodProject(DEMO).id]);
+    // An app of another computer's: refused before anything, as any job.
+    n = web.calls.length;
+    for (const j of [{ act: "password", to: "off" }, { act: "reapply" }, { act: "restore", to: "0".repeat(40) }]) assert.equal((await H.appJob("boppy", { ...j, app: "ivy-page" }, "Sam")).ok, false, j.act);
+    assert.deepEqual(writesSince(n), []);
+  } finally {
+    web.passwords = false;
+    asMac();
+  }
+});
+
+await check("A member's remove on the app's own computer: Remove site and Remove app take its Previews, its Published and their domains off (a domain that won't come off keeps that site up, said, so a try again finds it all), clear what its runner kept, and never drop the record or its sites (Bops Cloud does, once it's done); what may be left in Cloudflare is said; its code stays in Ingot", async () => {
+  S.update((s) => (s.workspaces.find((w) => w.id === WS).hostedApps[DEMO].sites = [{ name: "demo-app-docs" }]));
+  web.liveAtOnce = true;
+  // (No Cloudflare key a computer can use: what Bops may have set there is said.)
+  const secrets = web.secrets;
+  web.secrets = [];
+  globalThis.bopsVaultNames = undefined;
+  asRunner();
+  try {
+    assert.equal((await job({ act: "deploy", site: "demo-app-docs" })).ok, true);
+    const docsPv = previewProject(DEMO, "demo-app-docs");
+    assert.ok(docsPv, "the site's Preview");
+    // Remove site: its Preview and link, then its Published (none); its record's run fields cleared, the site kept.
+    let r = await job({ act: "removeSite", site: "demo-app-docs" });
+    assert.deepEqual(r, { ok: true, said: "demo-app-docs is off the web.", removed: "site" });
+    assert.ok(!previewProject(DEMO, "demo-app-docs") && !web.urls.some((u) => u.label === docsPv.name), "off the web");
+    assert.deepEqual(demo().sites, [{ name: "demo-app-docs" }], "the site stays on its record: Bops Cloud takes it out");
+    assert.deepEqual(await job({ act: "removeSite", site: DEMO }), { ok: false, said: "The app's own site goes only with the app. Remove the app instead." });
+    // A typed domain on Published's port too (one in the user's Cloudflare, maybe), and one Orgo won't take off.
+    const prod = prodProject(DEMO);
+    web.domains.push({ id: "cd_demo_typed", computerId: "c_boppy", domain: "demo.typed.test", status: "active", target_port: prod.port, zone: null, token: "tok-demo" });
+    const pointed = web.domains.find((d) => d.domain === "demo.acme.example");
+    web.hold = (m, path) => {
+      if (m === "DELETE" && path.endsWith(`/domains/${pointed.id}`)) throw new Error("dropped");
+    };
+    let n = web.calls.length;
+    r = await job({ act: "remove" });
+    web.hold = null;
+    assert.deepEqual(r, { ok: false, said: "Couldn't take demo.acme.example off the web, so demo-app stays up. Try again." });
+    assert.ok(prodProject(DEMO), "its Published stays up, to try again");
+    assert.ok(!writesSince(n).some((c) => c.method === "DELETE" && c.path.endsWith(`/deploy-projects/${prod.id}`)), "never its project after a domain that stayed");
+    assert.ok(demo(), "its record kept");
+    // Again: all of it off, the record kept with its run fields cleared, the code in Ingot.
+    n = web.calls.length;
+    const i = central.calls.length;
+    r = await job({ act: "remove" });
+    assert.equal(r.ok, true, r.said);
+    assert.equal(r.removed, "app");
+    assert.match(r.said, /^demo-app is off the web\. Bops couldn't reach Cloudflare\. If it set TXT _orgo-verify\.demo\.typed\.test and CNAME demo\.typed\.test there, remove them\.$/);
+    assert.deepEqual(demoProjects(), [], "its projects gone");
+    assert.ok(!web.domains.some((d) => d.target_port === prod.port && d.computerId === "c_boppy"), "its domains gone");
+    assert.deepEqual(demo(), { botId: "boppy", computerId: "c_boppy", sites: [{ name: "demo-app-docs" }], ...(demo().queuedAt ? { queuedAt: demo().queuedAt } : {}) }, "the record stays, its run fields cleared");
+    assert.ok(repoOf(DEMO), "its code kept in Ingot");
+    assert.deepEqual(ingotSince(i, "DELETE", /\/repos\//), []);
+    // One left on another computer: refused here, nothing touched.
+    S.update((s) => (s.workspaces.find((w) => w.id === WS).hostedApps[DEMO].behind = [{ site: DEMO, computerId: "c_ivy", projectId: "p_old" }]));
+    n = web.calls.length;
+    assert.deepEqual(await job({ act: "remove" }), { ok: false, said: "demo-app still runs an old copy on another computer, so it can't be removed from here yet." });
+    assert.deepEqual(writesSince(n), []);
+  } finally {
+    asMac();
+    web.liveAtOnce = false;
+    web.secrets = secrets;
+    globalThis.bopsVaultNames = undefined;
+    S.update((s) => {
+      const w = s.workspaces.find((x) => x.id === WS);
+      delete w.hostedApps[DEMO];
+      delete w.hostedApps["ivy-page"];
+    });
+    central.repos.delete(DEMO_REPO);
+  }
+});
+
+await check("On a bot's computer, what members see of its apps (appsViewHere): only the apps whose home is this computer, by name when asked, with the bought domains its own list says it may use; nothing at all on the owner's Mac", async () => {
+  assert.deepEqual(await H.appsViewHere(WS), { apps: [], owned: null }, "never on the Mac");
+  asRunner();
+  try {
+    const all = await H.appsViewHere(WS);
+    const here = Object.entries(hostedApps()).filter(([, h]) => !h.lost && h.computerId === "c_boppy").map(([n]) => n).sort();
+    assert.deepEqual(all.apps.map((a) => a.name).sort(), here);
+    assert.ok(here.includes("recipe-box") && !here.includes("ivy-site"));
+    assert.deepEqual(all.owned, web.bought.filter((b) => b.project === PROJECT && b.status === "active").map(({ id, domain }) => ({ id, domain })));
+    // Its computer and every app whose home it is, for its room: asked for one app by name, still all of them.
+    assert.deepEqual({ ...all.home, names: all.home.names.sort() }, { computerId: "c_boppy", names: here });
+    const one = await H.appsViewHere(WS, ["recipe-box", "nope"]);
+    assert.deepEqual(one.apps.map((a) => a.name), ["recipe-box"]);
+    assert.deepEqual(one.home.names.sort(), here);
+  } finally {
+    asMac();
+  }
+});
+
+await check("A computer's apps view carries its room as the owner's Mac reads it for members, read from its two lists with its own sign in: by its room key (never its id), every app whose home it is by name, the bot it's named for; null (no line now) with no cap or a read that failed", async () => {
+  const AV = await import(pathToFileURL(`${root}/lib/server/apps-view-share.ts`).href);
+  const { roomKeyOf } = await import(pathToFileURL(`${root}/cloud/group-key.ts`).href);
+  const posts = [];
+  const on = (c) => [web.projects.filter((p) => p.computerId === c).length, web.urls.filter((u) => u.computerId === c).length];
+  const here = Object.entries(hostedApps()).filter(([, h]) => !h.lost && h.computerId === "c_boppy").map(([n]) => n).sort();
+  asRunner();
+  web.projectLimit = 10;
+  globalThis.bopsRooms.clear();
+  try {
+    AV.appsViewShareForTests({ send: async (body) => (posts.push(structuredClone(body)), 204), runner: () => true, user: () => "u_alex", retryMs: [1, 1] });
+    let n = web.calls.length;
+    await AV.shareAppsView(WS, ["recipe-box"]);
+    assert.equal(posts.length, 1, "shared");
+    assert.deepEqual(Object.keys(posts[0].apps), ["recipe-box"]);
+    const want = H.roomOf({ limit: 10, projects: Array(on("c_boppy")[0]).fill(0) }, { enabled: true, limit: web.urlLimit, public_urls: Array(on("c_boppy")[1]).fill(0) });
+    assert.ok(want && want.apps >= 0, "a cap, so a line");
+    assert.deepEqual(posts[0].room, { [roomKeyOf(WS, "c_boppy")]: { ...want, appNames: here, bot: "boppy" } }, "every app whose home it is, named for Boppy");
+    assert.ok(callsSince(n, "GET", /\/c_boppy\/deploy-projects$/).length >= 1 && callsSince(n, "GET", /\/c_boppy\/public-urls$/).length >= 1, "both lists read on its computer");
+    const text = JSON.stringify(posts[0].room);
+    for (const hidden of ["c_boppy", ...web.projects.map((p) => p.id)]) assert.ok(!text.includes(hidden), `"${hidden}" never in it`);
+    // No cap: no line now (null), so Bops Cloud drops the one from before.
+    web.projectLimit = undefined;
+    globalThis.bopsRooms.clear();
+    await AV.shareAppsView(WS, ["recipe-box"]);
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1].room, null);
+    // A read that failed: the same, never a number from before.
+    web.projectLimit = 10;
+    web.projectsDown = true;
+    globalThis.bopsRooms.clear();
+    await AV.shareAppsView(WS, ["recipe-box"]);
+    assert.equal(posts[2].room, null);
+    // A read with no home said (no app of it here): nothing said of a room.
+    web.projectsDown = false;
+    AV.appsViewShareForTests({ read: async () => ({ apps: (await H.appsViewHere(WS, ["recipe-box"])).apps, owned: null }), send: async (body) => (posts.push(structuredClone(body)), 204), runner: () => true, user: () => "u_alex", retryMs: [1, 1] });
+    await AV.shareAppsView(WS, ["recipe-box"]);
+    assert.equal(posts.length, 4);
+    assert.equal(Object.hasOwn(posts[3], "room"), false);
+  } finally {
+    AV.appsViewShareForTests();
+    asMac();
+    web.projectLimit = undefined;
+    web.projectsDown = false;
+    globalThis.bopsRooms.clear();
+  }
+});
+
+await check("One lease per app through Bops Cloud (app-lease.ts holdApp, under withApp): taken and freed around a deploy and a restore; a removal refused at once while a deploy holds it; a deploy waits for another, then refuses at 2 minutes; the Mac goes ahead when Bops Cloud is out of reach or from before, a runner refuses after 3 tries; nothing asked in a job's turn; its renew stops once it's freed", async () => {
+  const AL = await import(pathToFileURL(`${root}/lib/server/app-lease.ts`).href);
+  const TC = await import(pathToFileURL(`${root}/lib/server/turn-context.ts`).href);
+  const { APP_BUSY } = await import(pathToFileURL(`${root}/cloud/protocol.ts`).href);
+  /** What Bops Cloud was sent, and how it answers (`fails`: no answer at all). */
+  const sent = [];
+  let answer = () => ({ status: 200, body: { ok: true, until: Date.now() + 90_000 } });
+  const send = async (body, headers) => {
+    sent.push({ body: structuredClone(body), headers });
+    const a = answer(body);
+    if (a.fails) throw new Error("no answer");
+    return new Response(JSON.stringify(a.body ?? {}), { status: a.status });
+  };
+  const busy = (by, kind) => () => ({ status: 409, body: { error: "busy", code: APP_BUSY, by, kind } });
+  let clock = 0;
+  const as = (more = {}) => {
+    sent.length = 0;
+    clock = 0;
+    AL.appLeaseForTests({ send, on: () => true, user: () => "u_alex", runner: () => false, renewMs: 20, retryMs: [1, 1], clock: { now: () => clock, sleep: async (ms) => void (clock += ms) }, ...more });
+  };
+  const ops = () => sent.map((x) => x.body.op);
+  const turnCtx = (more) => ({ id: "turn_x", chatId, botId: "boppy", offsetMs: 0, humanAt: 0, acting: true, cancelled: false, ...more });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    // A deploy from the window: taken (as this Mac, for the user, its kind), then freed.
+    as();
+    const d = await post(DEMO, { ws: WS, action: "deploy" });
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    assert.deepEqual(ops(), ["take", "free"]);
+    assert.deepEqual(pick(sent[0].body, ["ws", "app", "kind"]), { ws: WS, app: DEMO, kind: "deploy" });
+    assert.match(sent[0].body.holder, /^mac:[^:]+:[a-f0-9]{16}$/);
+    assert.equal(sent[1].body.holder, sent[0].body.holder, "freed by the holder that took it");
+    assert.equal(sent[0].headers["x-bops-user"], "u_alex");
+    // Remove app while a deploy holds it elsewhere: refused at once in words, nothing taken down, no wait.
+    as();
+    answer = busy("runner", "deploy");
+    let n = web.calls.length;
+    const away = await ask(AppRoute, "DELETE", `/api/hosted-apps/${DEMO}`, { name: DEMO }, { ws: WS });
+    assert.deepEqual([away.status, away.body.error], [409, "demo-app's computer is changing it right now. Try again once that's done."]);
+    assert.deepEqual([ops(), clock, writesSince(n)], [["take"], 0, []]);
+    assert.ok(demo(), "still there");
+    // A deploy while a removal holds it: refused at once too; while a job holds it, its words.
+    for (const [by, kind, words] of [
+      ["mac", "remove", "demo-app is being changed on another of your Macs right now. Try again once that's done."],
+      ["job", "removeSite", "A change to demo-app is still going on its computer. Try again once it's done."],
+    ]) {
+      as();
+      answer = busy(by, kind);
+      await assert.rejects(AL.holdApp(WS, DEMO, "deploy"), { status: 409, message: words });
+      assert.deepEqual([ops(), clock], [["take"], 0]);
+    }
+    // A first save while another deploy holds it: asked again every 3 seconds, taken once it's free.
+    as();
+    let left = 2;
+    answer = () => (left-- > 0 ? busy("runner", "deploy")() : { status: 200, body: { ok: true, until: 1 } });
+    const got = await AL.holdApp(WS, DEMO, "first");
+    assert.deepEqual([ops(), clock], [["take", "take", "take"], 6_000]);
+    got.free();
+    // Held all along: refused at 2 minutes (a runner hears the owner's Mac by name).
+    as({ runner: () => true });
+    answer = busy("mac", "first");
+    await assert.rejects(AL.holdApp(WS, DEMO, "deploy"), { status: 409, message: "demo-app is being changed on Alex's Mac right now. Try again once that's done." });
+    assert.deepEqual([ops().length, clock], [41, 120_000]);
+    // Bops Cloud out of reach, failing, or from before leases (404): the Mac goes ahead, as it always did.
+    for (const a of [{ fails: true }, { status: 503 }, { status: 404 }]) {
+      as();
+      answer = () => a;
+      const l = await AL.holdApp(WS, DEMO, "deploy");
+      l.free();
+      assert.deepEqual(ops(), ["take"], JSON.stringify(a));
+    }
+    // A runner asks 3 times, then refuses; a Bops Cloud from before (404) it goes ahead with.
+    for (const a of [{ fails: true }, { status: 502 }]) {
+      as({ runner: () => true });
+      answer = () => a;
+      await assert.rejects(AL.holdApp(WS, DEMO, "deploy"), { status: 503, message: "Bops Cloud can't be reached, so demo-app wasn't changed. Try again." });
+      assert.deepEqual(ops(), ["take", "take", "take"]);
+      assert.match(sent[0].body.holder, /^runner:here:[a-f0-9]{16}$/);
+      assert.equal(sent[0].headers["x-bops-device"], undefined, "a runner's device is the one Bops Cloud knows");
+    }
+    as({ runner: () => true });
+    answer = () => ({ status: 404 });
+    (await AL.holdApp(WS, DEMO, "remove")).free();
+    assert.deepEqual(ops(), ["take"]);
+    // In a job's turn on a runner, Bops Cloud holds it for the job: nothing asked. In a chat's turn there, it's asked.
+    as({ runner: () => true });
+    answer = () => ({ status: 200, body: { ok: true, until: 1 } });
+    (await TC.runInTurn(turnCtx({ job: true }), () => AL.holdApp(WS, DEMO, "deploy"))).free();
+    assert.deepEqual(ops(), []);
+    (await TC.runInTurn(turnCtx({}), () => AL.holdApp(WS, DEMO, "deploy"))).free();
+    assert.deepEqual(ops(), ["take", "free"]);
+    // Nothing when the app doesn't use Bops Cloud, or no one's signed in.
+    as({ on: () => false });
+    (await AL.holdApp(WS, DEMO, "deploy")).free();
+    as({ user: () => null });
+    (await AL.holdApp(WS, DEMO, "deploy")).free();
+    assert.deepEqual(ops(), []);
+    // Renewed while held; once freed, never again.
+    as();
+    const held = await AL.holdApp(WS, DEMO, "deploy");
+    await wait(70);
+    assert.ok(ops().filter((o) => o === "renew").length >= 2, "renewed while held");
+    held.free();
+    held.free();
+    const after = sent.length;
+    await wait(70);
+    assert.deepEqual(ops().slice(after - 1), ["free"], "its timer stopped, and freed once");
+    // Restore goes through it (a deploy's kind): refused while a removal holds it, before Ingot is asked; else taken and freed.
+    as();
+    answer = busy("runner", "remove");
+    const c = central.calls.length;
+    const refused = await post(DEMO, { ws: WS, action: "restore", to: "a".repeat(64) });
+    assert.deepEqual([refused.status, refused.body.error], [409, "demo-app's computer is changing it right now. Try again once that's done."]);
+    assert.deepEqual([ops(), central.calls.length], [["take"], c], "Ingot never asked");
+    as();
+    answer = () => ({ status: 200, body: { ok: true, until: 1 } });
+    await post(DEMO, { ws: WS, action: "restore", to: "a".repeat(64) });
+    assert.deepEqual(ops(), ["take", "free"]);
+    assert.equal(sent[0].body.kind, "deploy");
+  } finally {
+    AL.appLeaseForTests();
+    answer = () => ({ status: 200, body: {} });
+  }
 });
 
 console.log(`\nhosted apps: ${passed} passed, ${failed} failed`);

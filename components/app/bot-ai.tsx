@@ -26,6 +26,7 @@ import {
   upper,
 } from "@/lib/agents";
 import { BRAINS_ON, brainRuns, live, threadRunner, waitsForOk, workBot, type AgentKind, type AgentPays, type AppState, type Bot, type BotAgent, type Session } from "@/lib/types";
+import { coOwnerHere } from "@/lib/shared";
 import { AgentMark, OpenAiMark, type MarkState } from "./agent-marks";
 import { brainSignIn } from "./brains";
 import { useOwnComputerWords } from "./computer-words";
@@ -33,6 +34,7 @@ import { Fold } from "./fold";
 import { DefaultPill, NewThread, useBotKeys, useDismiss } from "./new-thread";
 import { undash } from "./side-group";
 import { post, useSelfHosted } from "./ui";
+import { plainTitle } from "@/lib/plain-words";
 
 /**
  * A bot's AI, in its profile (lib/agents.ts): the agents it can run as tiles, the Default marked; tap one to change
@@ -243,6 +245,7 @@ function AgentEditor({
   agent: x,
   isDefault,
   ro,
+  model = false,
   keys,
   onShowScreen,
   onAddKey,
@@ -252,6 +255,8 @@ function AgentEditor({
   agent: BotAgent;
   isDefault: boolean;
   ro: boolean;
+  /** Its model is the viewer's to pick all the same (a co-owner, the Bops agent's). */
+  model?: boolean;
   keys?: ReadonlySet<string>;
   onShowScreen?: (botId: string, display: number) => void;
   onAddKey?: () => void;
@@ -280,7 +285,7 @@ function AgentEditor({
   const soons = PAYS_SHOWN[x.kind].map((p) => PAYS_SOON[x.kind]?.[p]).filter(Boolean);
   return (
     <div className="flex flex-col gap-2 rounded-[16px] bg-[color:var(--hb-fafaf9)] p-3 shadow-[0_0_0_1px_var(--h-efefec)]">
-      <ModelRow key={`${x.id}:${x.pays}`} agent={x} disabled={ro || busy} onPick={(model) => void go({ op: "update", agentId: x.id, model })} />
+      <ModelRow key={`${x.id}:${x.pays}`} agent={x} disabled={(ro && !model) || busy} onPick={(model) => void go({ op: "update", agentId: x.id, model })} />
       {BRAINS_ON && aiOf(b, state).agents.length > 1 && (
         <JobsRow agent={x} others={aiOf(b, state).agents.filter((y) => y.id !== x.id)} disabled={ro || busy} onPick={(jobs) => void go({ op: "update", agentId: x.id, jobs })} />
       )}
@@ -484,7 +489,7 @@ export function ThreadsNow({ state, bot: b, onOpenThread, onMore }: { state: App
           >
             <AgentMark kind={threadKind(s)} size={15} state={ms} />
             <span className="sr-only">{who.label}: </span>
-            <span className="truncate">{s.title}</span>
+            <span className="truncate">{plainTitle(s.title)}</span>
             {words && <span className="shrink-0 text-[color:var(--ht-6b6b6b)]">· {words}</span>}
           </button>
         );
@@ -595,6 +600,9 @@ export function BotAiSection({
   const ownWords = useOwnComputerWords(state);
   const ai = aiOf(b, state);
   const ro = !!state.shared;
+  // A co-owner of a shared workspace picks the Bops agent's model and how hard it thinks (POST /api/bots/ai and PATCH
+  // /api/bots go on to the owner's bot: lib/server/change-relay.ts); its plans, keys and accounts stay the owner's.
+  const co = coOwnerHere(state);
   const def = ai.agents.find((x) => x.id === ai.default) ?? ai.agents[0];
   const edited = ai.agents.find((x) => x.id === editing);
   const said = summary(state, b);
@@ -624,7 +632,7 @@ export function BotAiSection({
       )}
       <Fold open={open}>
         <div className={bare ? "flex flex-col gap-3" : "flex flex-col gap-3 border-t border-[color:var(--bops-tint)]/[0.05] px-4 pb-4 pt-3"}>
-          <span className="text-[11px] font-medium uppercase leading-4 tracking-[0.04em] text-[color:var(--ht-8a8a88)]">Agents it can run</span>
+          <span className="text-[12px] font-semibold leading-4 text-[color:var(--ht-8a8a88)]">Agents it can run</span>
           <div className="flex flex-wrap gap-2">
             {ai.agents.map((x) => (
               <AgentTile key={x.id} agent={x} bot={b} state={state} keys={keys} isDefault={x.id === ai.default} on={x.id === editing} onClick={() => setEditing((e) => (e === x.id ? null : x.id))} />
@@ -644,7 +652,7 @@ export function BotAiSection({
               />
             </div>
           )}
-          {edited && <AgentEditor key={edited.id} state={state} bot={b} agent={edited} isDefault={edited.id === ai.default} ro={ro} keys={keys} onShowScreen={onShowScreen} onAddKey={onAddKey} />}
+          {edited && <AgentEditor key={edited.id} state={state} bot={b} agent={edited} isDefault={edited.id === ai.default} ro={ro} model={co && edited.kind === "bops"} keys={keys} onShowScreen={onShowScreen} onAddKey={onAddKey} />}
           <div className={`${glassRow} flex-wrap gap-y-1.5`}>
             <div className="flex min-w-[150px] flex-1 flex-col">
               <span className="text-[13px] font-semibold leading-4">Thinking</span>
@@ -655,7 +663,7 @@ export function BotAiSection({
                 <button
                   key={e}
                   type="button"
-                  disabled={ro}
+                  disabled={ro && !co}
                   aria-pressed={(b.effort ?? "auto") === e}
                   onClick={() => void post("/api/bots", { botId: b.id, effort: e }, "PATCH")}
                   className={`${pill} capitalize ${(b.effort ?? "auto") === e ? "bg-white text-ink shadow-[0_0_0_1px_var(--h-0000000f)]" : "text-[color:var(--ht-6b6b6b)] hover:text-ink"}`}
@@ -665,7 +673,7 @@ export function BotAiSection({
               ))}
             </div>
           </div>
-          <span className="text-[11px] font-medium uppercase leading-4 tracking-[0.04em] text-[color:var(--ht-8a8a88)]">Threads now</span>
+          <span className="text-[12px] font-semibold leading-4 text-[color:var(--ht-8a8a88)]">Threads now</span>
           <ThreadsNow state={state} bot={b} onOpenThread={onOpenThread} onMore={onOpenChat} />
           <div className="flex items-center gap-2">
             {BRAINS_ON && !ro && (
@@ -708,7 +716,7 @@ export function BotAiSection({
           </span>
           {ro && (
             <span className={quiet}>
-              Only {owner} changes {b.name}&apos;s AI.
+              {co ? `You can change its model and thinking. Its plans, keys and accounts are ${owner}'s.` : `Only ${owner} changes ${b.name}'s AI.`}
             </span>
           )}
           {error && (

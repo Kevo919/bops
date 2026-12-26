@@ -16,6 +16,7 @@ import { WatchSheet } from "./watch-sheet";
 import { WatchBadge, WatchOverlay } from "./watch-overlay";
 import { EmailCard, PaymentCard, SignInCard } from "./screen-cards";
 import { Mascot } from "./mascot";
+import { ScreenDrops, useScreenDrop } from "./attachments";
 import { PlanNote, usePlan } from "./plan-note";
 import { canWake, OUT_OF_CREDIT_WAKE } from "@/lib/bops-billing";
 import { freeHoursOutLine } from "@/lib/plan-includes";
@@ -24,6 +25,7 @@ import { botBezel, botOnInk, botWash, MonitorIcon, post, screenNo } from "./ui";
 import { browserLine, readOnly, seesBrowser, SHARED_SCREEN_WORDS, yourMac } from "@/lib/shared";
 import { useWindowVisible } from "./window-visible";
 import { ago, onSameComputer, screenMap, teamScreens, type ScreenKind, type TeamScreen } from "@/lib/screens";
+import { plainTitle } from "@/lib/plain-words";
 
 /* A bot's computer, shown as the work on it: it runs up to four things at once, one per screen. */
 
@@ -145,6 +147,8 @@ export function ComputerView({
   // A shared workspace's bot works on the owner's computer or Mac, which nothing here streams: a screen
   // read by its id (the mirror, a screenshot, a page read) would be the viewer's own bot's of that id.
   const hasComputer = !state.shared && (mac || (!!c.computerId && c.computerStatus === "ready"));
+  // Files dropped on its screen go on that computer's Desktop (lib/server/bot-files.ts): a cloud computer's only.
+  const screenDrop = useScreenDrop(hasComputer && !mac ? b.id : undefined);
   // A task or the user on it wakes it, when it's asleep: nothing streams or reads its screens till then.
   const inUse = !mac && computerInUse(state, here);
   const { info, recheck } = useComputer(b.id, mac ? undefined : c.computerId, inUse);
@@ -203,7 +207,7 @@ export function ComputerView({
     const s = holding.get(d);
     if (yours(d) && (!s || !live(s))) return "In control";
     if (!s) return "";
-    return helperOn(d) ? (s.helperTasks?.[d] ?? stepOn(d)?.detail ?? `Helping with ${s.title}`) : s.title;
+    return helperOn(d) ? (s.helperTasks?.[d] ?? stepOn(d)?.detail ?? `Helping with ${plainTitle(s.title)}`) : plainTitle(s.title);
   };
   /** What an idle screen has open, by its page title: a standing tab like X or LinkedIn is worth seeing. */
   const pageOn = (d: number) => {
@@ -479,7 +483,7 @@ export function ComputerView({
                   {s ? (
                     <>
                       <Mascot botId={botOn(d).id} color={botOn(d).color} size={13} antenna={false} />
-                      <span className="shrink-0 font-semibold">{whoOn(d)}</span>
+                      <span className="min-w-0 shrink-[0.01] truncate font-semibold">{whoOn(d)}</span>
                       <span className="truncate text-[color:var(--ht-3a3a38)]">{doingOn(d)}</span>
                     </>
                   ) : (
@@ -524,10 +528,12 @@ export function ComputerView({
     <div
       data-screen={screenNo(display)}
       data-tiles={tiles.length || 1}
-      className={`flex min-h-0 flex-1 flex-col gap-3 ${mode === "focus" ? "px-5 pb-4 pt-3.5" : ""}`}
+      className={`relative flex min-h-0 flex-1 flex-col gap-3 ${mode === "focus" ? "px-5 pb-4 pt-3.5" : ""}`}
       // In the panel, the screen, its thumbnails and the status sit together in the middle.
       style={centered ? { containerType: "size", justifyContent: "center" } : undefined}
+      {...screenDrop.dropProps}
     >
+      <ScreenDrops over={screenDrop.over} drops={screenDrop.drops} onClose={screenDrop.close} host={c.name} />
       {mode === "focus" ? (
         <div className="flex items-center gap-2.5">
           <button onClick={onBack} className="flex items-center gap-1.5 rounded-full py-1.5 pl-2 pr-3 shadow-[0_0_0_1px_var(--h-e6e6e3)] hover:bg-[color:var(--hb-f7f7f6)]">
@@ -935,22 +941,22 @@ export function ComputerView({
                   {tasks.includes(d) ? (
                     <>
                       <Mascot botId={yours(d) ? b.id : botOn(d).id} color={yours(d) ? b.color : botOn(d).color} size={14} antenna={false} />
-                      <span className="shrink-0 font-semibold">{whoOn(d)}</span>
+                      <span className="min-w-0 shrink-[0.01] truncate font-semibold">{whoOn(d)}</span>
                       <span className={`truncate ${inView ? "text-ink" : "text-[color:var(--ht-6b6b6b)]"}`}>{doingOn(d)}</span>
                     </>
                   ) : w ? (
                     <>
                       <EyeIcon />
-                      <span className="shrink-0 font-semibold">{w.site}</span>
+                      <span className="min-w-0 shrink-[0.01] truncate font-semibold">{w.site}</span>
                       {alert && <span className="truncate rounded-[4px] bg-highlighter px-1 text-ink">{w.alert!.text}</span>}
                     </>
                   ) : infoOn(d)?.kind === "held" ? (
-                    <span className="truncate text-[color:var(--ht-6b6b6b)]" title={state.shared ? `Kept for "${infoOn(d)!.title}" while it waits on the owner, so their answer picks it up here` : `Kept for "${infoOn(d)!.title}" while it waits on you, so your answer picks it up here`}>
-                      <span className="font-semibold text-ink">{nameOf(infoOn(d)!.botId)}</span> · held for {infoOn(d)!.title}
+                    <span className="truncate text-[color:var(--ht-6b6b6b)]" title={state.shared ? `Kept for "${plainTitle(infoOn(d)!.title ?? "")}" while it waits on the owner, so their answer picks it up here` : `Kept for "${plainTitle(infoOn(d)!.title ?? "")}" while it waits on you, so your answer picks it up here`}>
+                      <span className="font-semibold text-ink">{nameOf(infoOn(d)!.botId)}</span> · held for {plainTitle(infoOn(d)!.title ?? "")}
                     </span>
                   ) : infoOn(d)?.left ? (
-                    <span className="truncate text-[color:var(--ht-9a9a98)]" title={`${nameOf(infoOn(d)!.left!.botId)} left "${infoOn(d)!.left!.title}" here ${ago(infoOn(d)!.left!.at)}`}>
-                      Left by {nameOf(infoOn(d)!.left!.botId)} · {infoOn(d)!.left!.title}
+                    <span className="truncate text-[color:var(--ht-9a9a98)]" title={`${nameOf(infoOn(d)!.left!.botId)} left "${plainTitle(infoOn(d)!.left!.title)}" here ${ago(infoOn(d)!.left!.at)}`}>
+                      Left by {nameOf(infoOn(d)!.left!.botId)} · {plainTitle(infoOn(d)!.left!.title)}
                     </span>
                   ) : (
                     <span className="truncate pl-0.5 text-[color:var(--ht-9a9a98)]">{pageOn(d)}</span>
@@ -988,12 +994,12 @@ export function ComputerView({
                   onScreen?.blocker || read?.blocker
                     ? `${botOn(display).name} needs ${you}: ${BLOCKER_LABEL[(onScreen?.blocker ?? read?.blocker)!]}${read?.url ? ` on ${new URL(read.url).hostname}` : ""}`
                     : onScreen
-                      ? `${whoOn(display)} · ${(helperOn(display) ? stepOn(display)?.detail : lastStep?.detail) ?? onScreen.title}`
+                      ? `${whoOn(display)} · ${(helperOn(display) ? stepOn(display)?.detail : lastStep?.detail) ?? plainTitle(onScreen.title)}`
                       : watchedHere?.alert
                         ? `New on ${watchedHere.site}: ${watchedHere.alert.text}`
                         : infoOn(display)?.kind === "held"
-                          ? `held for "${infoOn(display)!.title}" while ${nameOf(infoOn(display)!.botId)} waits on ${you}`
-                          : `free · left by ${nameOf(infoOn(display)!.left!.botId)}: "${infoOn(display)!.left!.title}" ${ago(infoOn(display)!.left!.at)}`
+                          ? `held for "${plainTitle(infoOn(display)!.title ?? "")}" while ${nameOf(infoOn(display)!.botId)} waits on ${you}`
+                          : `free · left by ${nameOf(infoOn(display)!.left!.botId)}: "${plainTitle(infoOn(display)!.left!.title)}" ${ago(infoOn(display)!.left!.at)}`
                 }`}
           </span>
           {!grid && watchedHere?.alert && !readOnly(state) && (
@@ -1344,6 +1350,9 @@ function SharedScreen({ state, bot: b }: { state: AppState; bot: Bot }) {
   const [failed, setFailed] = useState(false);
   const [control, setControl] = useState(false);
   const orgoUrl = state.shared?.orgoUrl;
+  // Files dropped on it go on that computer's Desktop, for whoever is shown it and may take control (an Admin: Bops Cloud
+  // checks it again, cloud/members.ts filesIn), with their own Orgo key (lib/server/bot-files.ts).
+  const screenDrop = useScreenDrop(b.id);
   if (failed)
     return (
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 py-2 text-[14px] leading-5 text-[color:var(--ht-6b6b6b)]">
@@ -1357,8 +1366,9 @@ function SharedScreen({ state, bot: b }: { state: AppState; bot: Bot }) {
     );
   return (
     <div data-shared-screen className="flex flex-col gap-2">
-      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-[20px] bg-black" style={{ backgroundImage: botWash(b) }}>
+      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-[20px] bg-black" style={{ backgroundImage: botWash(b) }} {...screenDrop.dropProps}>
         <LiveDesktop botId={b.id} display={99} interactive={control} planUrl={`/api/workspaces/shared/screen?bot=${encodeURIComponent(b.id)}`} bot={b} busy={control} onFail={() => setFailed(true)} className="h-full w-full" />
+        <ScreenDrops over={screenDrop.over} drops={screenDrop.drops} onClose={screenDrop.close} host={workBot(b, state.bots).name} />
       </div>
       <div className="flex flex-wrap items-center gap-2 px-1">
         <button type="button" onClick={() => setControl((x) => !x)} className={`rounded-full px-3 py-1 text-[13px] font-medium leading-4 ${control ? "bg-[color:var(--hb-0a0a0a)] text-[color:var(--bops-on-fill)]" : "text-ink shadow-[0_0_0_1px_var(--h-e6e6e3)] hover:bg-[color:var(--bops-tint)]/[0.04]"}`}>
@@ -1402,7 +1412,8 @@ export function ComputerSummary({ state, bot: b, className = "", onOpen }: { sta
                     : "Its own, set up on its first task"}
         </span>
       </div>
-      {info?.computer && <span className="shrink-0 font-mono text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">{`${info.computer.status === "suspended" ? "asleep" : info.computer.status} · ${info.computer.cpu} CPU`}</span>}
+      {/* Its state and size in the window's own type: words, not code. */}
+      {info?.computer && <span className="shrink-0 text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">{`${info.computer.status === "suspended" ? "asleep" : info.computer.status} · ${info.computer.cpu} CPU`}</span>}
       {onOpen && (
         <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-[color:var(--ht-9a9a98)] transition-transform group-hover/pc:translate-x-0.5 group-hover/pc:text-ink">
           <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -1512,7 +1523,7 @@ function TeamRow({ state, mainId, hidden, onShow }: { state: AppState; mainId: s
           const snap = !hidden && visible && busy(t) && i < TEAM_LIVE && !!host;
           // A screen a thread just left shows the last frame it saw there (lib/server/frames.ts), as its thread does.
           const leftBy = t.kind === "free" && t.left ? state.sessions.find((x) => x.id === t.left!.sessionId) : undefined;
-          const words = t.kind === "free" && t.left ? `left ${t.left.title} · ${ago(t.left.at)}` : t.kind === "held" ? `held for ${t.title}` : t.kind === "watched" ? `watching ${t.title}` : t.kind === "driving" ? "you're driving" : (t.title ?? "");
+          const words = t.kind === "free" && t.left ? `left ${plainTitle(t.left.title)} · ${ago(t.left.at)}` : t.kind === "held" ? `held for ${plainTitle(t.title ?? "")}` : t.kind === "watched" ? `watching ${t.title}` : t.kind === "driving" ? "you're driving" : plainTitle(t.title ?? "");
           return (
             <button
               key={`${t.computerBotId}-${t.display}`}
@@ -1526,7 +1537,7 @@ function TeamRow({ state, mainId, hidden, onShow }: { state: AppState; mainId: s
                   <LiveScreen key={`team-${t.computerBotId}-${t.display}`} bot={host} botId={host!.id} display={t.display} intervalMs={5000} scale={0.3} className="absolute inset-x-2 bottom-0 top-2 rounded-t-sm" />
                 ) : leftBy?.lastFrameAt ? (
                   // eslint-disable-next-line @next/next/no-img-element -- a frame Bops serves, sized by the tile
-                  <img src={`/api/frames?session=${leftBy.id}&t=${leftBy.lastFrameAt}`} alt={`The screen as ${leftBy.title} left it`} className="absolute inset-x-2 bottom-0 top-2 w-[calc(100%-1rem)] rounded-t-sm object-cover object-top opacity-80" />
+                  <img src={`/api/frames?session=${leftBy.id}&t=${leftBy.lastFrameAt}`} alt={`The screen as ${plainTitle(leftBy.title)} left it`} className="absolute inset-x-2 bottom-0 top-2 w-[calc(100%-1rem)] rounded-t-sm object-cover object-top opacity-80" />
                 ) : (
                   <div className="absolute inset-x-2.5 bottom-0 top-2 flex items-center justify-center rounded-t-sm bg-white/90">
                     {who && <Mascot botId={who.id} color={who.color} size={18} />}
@@ -1536,7 +1547,7 @@ function TeamRow({ state, mainId, hidden, onShow }: { state: AppState; mainId: s
               <div className="flex min-w-0 items-center gap-[5px] text-[11px] leading-[14px]">
                 <StatusDot kind={t.kind} pulse={t.kind === "needsYou"} shared={!!state.shared} />
                 {who && <Mascot botId={who.id} color={who.color} size={14} antenna={false} />}
-                <span className="shrink-0 font-semibold">{who?.name ?? "A bot"}</span>
+                <span className="min-w-0 shrink-[0.01] truncate font-semibold">{who?.name ?? "A bot"}</span>
                 <span className="shrink-0 tabular-nums text-[color:var(--ht-9a9a98)]">{t.no}</span>
                 <span className="truncate text-[color:var(--ht-6b6b6b)]">{words}</span>
               </div>

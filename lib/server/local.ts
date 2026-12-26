@@ -17,6 +17,7 @@ import { userChrome, userHome } from "./store";
 import { bopsHome, chromeRoot } from "./user-paths";
 import { botChromesRunning, onWindows, profileChromeRunning, stopBotChromes, windowsChromeFound, windowsChromeVersion, windowsHome, windowsUserAgent } from "./windows-host";
 import { ChromeStartError, chromeStartLog, chromeStartWords, pgrepInUse, sameBrowser, startBotChrome } from "./chrome-start";
+import { windowsBin } from "@/lib/windows-bin";
 
 /**
  * Local Mac host. Each bot's "screen" is its own background Chrome on the user's Mac, with its own
@@ -419,7 +420,7 @@ export async function startExecutor(sessionId: string, envId: string, remoteUrl:
 export function stopExecutor(sessionId: string, child?: ChildProcess, dir?: string, keep = false) {
   if (child && child.exitCode === null && child.signalCode === null && onWindows && child.pid) {
     // On Windows kill() stops Codex alone, and its browser tools (node) would go on: its whole tree goes.
-    execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
+    execFile(windowsBin("taskkill"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
   } else if (child && child.exitCode === null && child.signalCode === null) {
     const kill = setTimeout(() => child.kill("SIGKILL"), 5000).unref();
     child.once("exit", () => clearTimeout(kill));

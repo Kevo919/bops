@@ -433,6 +433,7 @@ console.log("ok - the window");
 
 process.env.NODE_ENV = "production";
 process.env.BOPS_APP_VERSION = "0.0.22";
+process.env.BOPS_TELEMETRY = "1"; // (This copy sends nothing until it's turned on: below.)
 globalThis.bopsOrgoKey = "sk_test_one";
 const SESSION = { userId: "u-1", publicUrl: "https://bops.orgo.ai/api", agentmail: null, agentphone: null, honcho: null, composio: null, openai: null, typesafe: false, verify: { sms: false, email: false }, slack: null, plan: { tier: "pro_bops", limits: false } };
 globalThis.bopsCloud = { session: { key: "sk_test_one", value: SESSION } };
@@ -477,11 +478,11 @@ const quiet = async (what, set, undo) => {
   await nothingSent(from, flushMac, what);
   undo();
 };
-const withEnv = (k, v) => [() => (process.env[k] = v), () => (k === "NODE_ENV" ? (process.env.NODE_ENV = "production") : delete process.env[k])];
+const withEnv = (k, v) => [() => (process.env[k] = v), () => (k === "BOPS_TELEMETRY" ? (process.env.BOPS_TELEMETRY = "1") : delete process.env[k])];
 await quiet("the user's switch off", () => S.update((s) => (s.analyticsOff = true)), () => S.update((s) => delete s.analyticsOff));
+await quiet("signed in on a release nobody turned it on for: this copy's default", () => delete process.env.BOPS_TELEMETRY, () => (process.env.BOPS_TELEMETRY = "1"));
 await quiet("BOPS_TELEMETRY=0", ...withEnv("BOPS_TELEMETRY", "0"));
 await quiet("DO_NOT_TRACK=1", ...withEnv("DO_NOT_TRACK", "1"));
-await quiet("a development build", ...withEnv("NODE_ENV", "development"));
 await quiet("self-hosted", ...withEnv("BOPS_SELF_HOSTED", "1"));
 await quiet("a hosted server", ...withEnv("BOPS_DATABASE_URL", "postgres://x"));
 mark = sent.length;
@@ -489,13 +490,11 @@ M.trackServerEvent("bops_routine_created", {}, { userId: "u-other" });
 await nothingSent(mark, flushMac, "work for another user: nothing");
 
 process.env.NODE_ENV = "development";
-process.env.BOPS_TELEMETRY = "1";
 mark = sent.length;
 M.trackServerEvent("bops_routine_created", {});
 const [dev] = await until(() => ofEvent("bops_routine_created", mark).length && ofEvent("bops_routine_created", mark), "a development event");
 assert.equal(dev.properties.environment, "development");
 process.env.NODE_ENV = "production";
-delete process.env.BOPS_TELEMETRY;
 process.env.BOPS_CLOUD_URL = "https://staging.bops.test/api";
 assert.equal(M.telemetryEnvironment(), "staging");
 process.env.BOPS_CLOUD_URL = "http://127.0.0.1:8790";
@@ -508,10 +507,10 @@ assert.deepEqual(V.appHeaders(), { "x-bops-version": "0.0.22", "x-bops-state-lev
 process.env.DO_NOT_TRACK = "1";
 assert.deepEqual(V.appHeaders(), { "x-bops-version": "0.0.22", "x-bops-state-level": "4", "x-bops-telemetry": "off" });
 delete process.env.DO_NOT_TRACK;
-process.env.NODE_ENV = "test";
-assert.equal(V.telemetryHere(), false);
+delete process.env.BOPS_TELEMETRY;
+assert.equal(V.telemetryHere(), false, "off until it's turned on");
 assert.equal(V.appHeaders()["x-bops-telemetry"], "off");
-process.env.NODE_ENV = "production";
+process.env.BOPS_TELEMETRY = "1";
 
 // An error in the Mac's server, scrubbed.
 mark = sent.length;
@@ -568,6 +567,7 @@ console.log("ok - the Mac's server");
 /* ---------------- 4. Bops Cloud (cloud/analytics.ts) ---------------- */
 
 process.env.BOPS_CLOUD_PUBLIC_URL = "https://bops.orgo.ai/api";
+delete process.env.BOPS_TELEMETRY;
 const db = { off: {}, asked: 0 };
 globalThis.__cloudQuery = async (text, values) => {
   assert.match(text, /FROM bops\.app_state WHERE user_id = \$1/);

@@ -16,7 +16,9 @@ const MAX_OUTPUT = 512 * 1024;
 const TIMEOUT = 120_000;
 const busy = new Set<string>();
 class PendingExit extends Error {
-  constructor(message: string, readonly exited: Promise<void>) { super(message); }
+  // (A field of its own, not a parameter property: Node runs this file as it is on a bot's computer.)
+  readonly exited: Promise<void>;
+  constructor(message: string, exited: Promise<void>) { super(message); this.exited = exited; }
 }
 const disabled = ["apps", "plugins", "hooks", "codex_hooks", "plugin_hooks", "shell_tool", "unified_exec", "browser_use", "browser_use_external", "computer_use", "view_image", "image_generation", "js_repl", "memory_tool", "collab", "multi_agent", "multi_agent_v2", "standalone_web_search", "web_search_request", "web_search_cached", "code_mode", "code_mode_only"];
 

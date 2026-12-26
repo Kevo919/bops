@@ -1,7 +1,9 @@
 /** Shared shapes for the Bops app state, used by both the server and the UI. */
 
 import type { ChatErrorInfo } from "./chat-error";
-import type { AppHosting, AppsForMembers, IngotToken } from "./hosted-apps";
+import type { CloudDoes as ProtocolCloudDoes, SharedKey } from "@/cloud/protocol";
+import type { AddedFile } from "./added-files";
+import type { AppHosting, AppRemoval, AppsForMembers, IngotToken } from "./hosted-apps";
 import type { Chain } from "./chain";
 import type { ComputerSize } from "./bops-billing";
 import type { MemberAccessMap, MemberWho } from "./member-access";
@@ -111,6 +113,11 @@ export type Bot = {
    * overrides Bops' own rules (approvals, text on pages being information).
    */
   persona?: string;
+  /**
+   * Who wrote `persona` when the owner didn't (an Admin, from their own Bops: lib/server/member-acts.ts), and the owner's
+   * own last words then (`ownerText`), which work on the owner's Mac keeps to (personaOf). The owner's Save clears it.
+   */
+  personaBy?: { name: string; ownerText?: string };
   /**
    * Its SOUL.md (lib/bot-docs.ts): who it is, its tone and its rules, as the owner wrote them in its Memory tab's
    * Edit, up to MAX_BOT_DOC_CHARS. Set, it stands in for `persona` in its chat, tasks and calls (the generated one
@@ -232,6 +239,27 @@ export const MAX_BOT_DOC_CHARS = 20_000;
 /** How much of its MEMORY.md a prompt carries (lib/bot-docs.ts memoryDocBlock): the file keeps up to
  *  MAX_BOT_DOC_CHARS, but a turn never carries more than this. */
 export const MAX_MEMORY_PROMPT_CHARS = 12_000;
+/** "How I work" as it's kept (Bot.persona): trimmed, cut to MAX_PERSONA_CHARS; empty clears it. The owner's Save and an Admin's (lib/server/member-acts.ts) alike. */
+export const keptPersona = (text: string) => text.trim().slice(0, MAX_PERSONA_CHARS).trim() || undefined;
+/**
+ * The How I work a bot is given, and `by` when an Admin wrote it (Bot.personaBy). On the owner's Mac (`mac`: their own
+ * browsers, logins and files) only the owner's own words, or none: an Admin's never reach work there (ADMIN_POWERS.macThread).
+ */
+export const personaOf = (b: Pick<Bot, "persona" | "personaBy">, mac = false): { text?: string; by?: string } =>
+  !b.personaBy ? { text: b.persona } : mac ? { text: b.personaBy.ownerText } : { text: b.persona, by: b.personaBy.name };
+
+/**
+ * What Bops Cloud does for a workspace now, part by part (Workspace.cloudDoes): only Bops Cloud writes it (cloud/turns.ts
+ * keepChatOn). Kept in cloud/protocol.ts, whose words say what each part leaves to it, as Bops Cloud reads it too.
+ */
+export type CloudDoes = ProtocolCloudDoes;
+
+/** What Bops Cloud does for bot `botId`'s workspace (Workspace.cloudDoes): nothing ({}) for a bot that isn't there, or a workspace with none. */
+export function cloudDoesOf(state: Pick<AppState, "bots" | "workspaces">, botId: string): CloudDoes {
+  const b = state.bots?.find((x) => x.id === botId);
+  if (!b) return {};
+  return state.workspaces?.find((w) => w.id === workspaceOf(b))?.cloudDoes ?? {};
+}
 
 /** A workspace: one team with its own main bot, bots, chats and work. The user switches between them. */
 export type Workspace = {
@@ -336,6 +364,12 @@ export type Workspace = {
    */
   chatOn?: "cloud" | "mac";
   /**
+   * What Bops Cloud does for this workspace now, part by part (CloudDoes): each part set here is Bops Cloud's, and every
+   * Mac and runner from CLOUD_SELF_MIN_VERSION on leaves it alone. Only Bops Cloud writes it, as a mirror (cloud/turns.ts
+   * keepChatOn), and puts it back on every save; unset or empty, every Bops does what it did before.
+   */
+  cloudDoes?: CloudDoes;
+  /**
    * Bops Cloud moves this workspace's chat by itself (cloud/turns.ts autoRoute): to it once every computer its bots
    * work on has a runner that answers, back to the Mac whenever one can't. Unset: it doesn't (someone chose, or it
    * isn't on for this account). Bops Cloud writes it; a computer someone else can use gets a runner for it too
@@ -343,12 +377,34 @@ export type Workspace = {
    */
   chatAuto?: boolean;
   /**
+   * Bops Cloud refuses to give this workspace's switch back to it ({mode: "auto"}: 409 chat_auto_off, outside
+   * BOPS_CHAT_AUTO), so once it's off it can't be turned back on here. Bops Cloud writes it where the switch shows
+   * (chatOn); Settings, General shows the switch off and disabled with why, and asks before turning it off. Unset: as
+   * before (a Bops Cloud from before says nothing).
+   */
+  chatAutoOff?: boolean;
+  /**
+   * Why this workspace, switched to the cloud (chatOn "cloud"), can't answer now: a key of CHAT_TROUBLE
+   * (components/app/chat-switch.tsx: stopped, deleted, noHours, hourly, noCredit, paused, cant, noRunner, old, accountMac), the bot
+   * whose computer it is, and since when. Bops Cloud writes it in place of moving the workspace back to the Mac
+   * (cloud/turns.ts noteTrouble) and takes it off once that computer answers again; Settings, General says it under the
+   * switch to the owner and Admins. Unset: nothing wrong it knows of.
+   */
+  chatTrouble?: { note: string; botId?: string; at: number };
+  /**
    * The team chart (lib/chain.ts): who each bot answers to, who may ask whom, who takes work handed down,
    * which bots keep their memory to themselves and whom each works for. Unset: every bot answers to the main
-   * bot and may ask every other, as before. Only the owner's own Bops writes it (workspaces.ts setChain); like
-   * memberAccess it never goes to a member (cloud/ws-slice.ts).
+   * bot and may ask every other, as before. Only the owner's own Bops writes it (workspaces.ts setChain), for
+   * them or for someone with the Org chart switch (a "change" act: lib/server/change-acts.ts); it goes to someone
+   * with that switch who sees every bot (cloud/ws-slice.ts sharedSlice), never to anyone else.
    */
   chain?: Chain;
+  /**
+   * What the owner's Mac did with the last changes people made from their own windows (the "change" act:
+   * lib/server/change-acts.ts), newest last, at most CHANGES_KEPT: each by their act's key and who made it (their
+   * Orgo user id), done or why not. Bops Cloud shows each person their own (cloud/ws-slice.ts changedFor).
+   */
+  changesDone?: { key: string; by: string; ok: boolean; error?: string; at: number }[];
   /**
    * When this Mac gave everyone already here Your Apps at Read (workspaces.ts giveAppsRead): once, so an entry an older
    * Bops rewrote later is never given Read again by that.
@@ -360,6 +416,31 @@ export type Workspace = {
    * (cloud/ws-slice.ts appsFor); never variables, tokens, keys, logs or error text.
    */
   appsForMembers?: AppsForMembers;
+  /**
+   * Each site's newest Preview password, by "<app>/<site>" (the app's own site named as the app): the link it's for, the
+   * password, and when Bops Cloud took it, by its clock. Only Bops Cloud writes it, as whoever set the password tells it
+   * (cloud/preview-passwords.ts: this Mac, or the app's own computer's runner, which can set one but never read one
+   * back: lib/server/preview-password-share.ts), so people with Your Apps at Write get each new one whether this Mac is
+   * on or not (cloud/ws-slice.ts appsFor). This Mac only carries it along, and tells Bops Cloud what Orgo has where a
+   * share missed (lib/server/apps-for-members.ts fixCloudCopy): never in a bot's chat or prompt, never read
+   * by a computer (cloud/computer-scope.ts forComputer), and never in a window that doesn't show apps (lib/apps-access.ts).
+   */
+  previewPasswords?: Record<string, { url: string; password: string; at: number }>;
+  /**
+   * Apps someone other than the owner removed lately (lib/hosted-apps.ts AppRemoval), newest first, at most
+   * APPS_REMOVED_KEPT: written by Bops Cloud as the app's own computer says it's done (cloud/turns.ts withAppRemoved), or
+   * by this Mac for one it did (lib/server/apps-for-members.ts noteRemoval). Shown in Your Apps (cloud/ws-slice.ts
+   * appsFor), never to a computer (cloud/computer-scope.ts forComputer). A name removed here stays removed: a copy from
+   * before that still has the app never brings it back (lib/server/state-merge.ts, computer-scope.ts hostingChangeAllowed).
+   */
+  appsRemoved?: AppRemoval[];
+  /**
+   * The keys this workspace's bots see (lib/server/keys.ts keysOf), by name and whose, as this Mac last read the vault:
+   * what people with Keys are shown (cloud/ws-slice.ts keyNamesOf), so they switch bots on and off for any of them. Only
+   * there while anyone else is in the workspace (lib/server/keys.ts seeKeysFor); never a value. A Bops from before never
+   * writes it, and merges it as a workspace field.
+   */
+  keysForMembers?: KeysForMembers;
   /** Its bots' settings page settings, by bot id (BotSettings): none for a bot with nothing set. Never sent to members. */
   botSettings?: Record<string, BotSettings>;
   /**
@@ -388,6 +469,9 @@ export type Workspace = {
   /** The site each of its bots works on, by bot id (BotSite, read with siteOf). None for a bot that works on none. */
   botSites?: Record<string, BotSite>;
 };
+
+/** Workspace.keysForMembers: when this Mac read them, and each key by name and whose (cloud/protocol.ts SharedKey). */
+export type KeysForMembers = { at: number; keys: SharedKey[] };
 
 /** A login switched on in a workspace (Workspace.loginsOn): when. */
 export type LoginOn = { at: number };
@@ -473,9 +557,11 @@ export type ScriptApproval = {
   synced?: boolean;
   /**
    * Made in a Bops window by the person signed in (approveScript), not taken from Orgo. One taken from
-   * Orgo counts only while Orgo says that person made it: another member's approval never runs a script here.
+   * Orgo counts only while Orgo says the owner or an Admin made it: a Member's approval never runs a script here.
    */
   inBops?: boolean;
+  /** Whose it was, as Orgo said when it was taken from there: the owner's or an Admin's (lib/server/workspace-skills.ts approvalCounts). */
+  by?: "owner" | "admin";
 };
 
 export type WorkspaceLine = {
@@ -833,7 +919,7 @@ export type Message = {
    * the bot sees whether it worked. `unasked`: a call that went out without asking them (a GET that
    * failed: keys.ts callApi), which is never read as their approval.
    */
-  appResult?: { action: string; ok: boolean; output: string; unasked?: true };
+  appResult?: { action: string; ok: boolean; output: string; unasked?: true; read?: true };
   /** Set on a bot's reply: the API calls it made with the user's keys for it (call_api), "Called Stripe GET /v1/customers". */
   called?: string[];
   /** Set on a heads-up from a watched screen: which watch, so the message can offer to show it or reply. */
@@ -889,6 +975,8 @@ export type Message = {
   lookingAt?: string;
   /** Images attached to it (shown from /api/uploads/<id>; bots see them too). */
   images?: { id: string; type: string; w?: number; h?: number }[];
+  /** Files the user added with it, put where the bot works (lib/added-files.ts): the bot is told where they are. */
+  files?: AddedFile[];
   /** A picture the bot made (make_image): what it was asked to show, so it knows what it sent. */
   picture?: { prompt: string };
   /**
@@ -966,7 +1054,16 @@ export type Message = {
    * Nothing changes until the owner presses Accept in the window (lib/server/skill-proposals.ts).
    */
   skillProposals?: SkillProposal[];
+  /**
+   * Set on a bot's message: skills it saved as drafts this turn (chat.ts create_skill), each a card under the message
+   * that opens it in Skills, in Knowledge, to read and publish (components/app/skill-drafts.tsx). Publishing is a
+   * person's, there, with their own sign in: the owner, or an Admin of a shared workspace.
+   */
+  skillDrafts?: SkillDraftNote[];
 };
+
+/** A skill a bot saved as a draft (Message.skillDrafts): which one, to open in Skills. */
+export type SkillDraftNote = { kind: SkillKind; slug: string; name: string };
 
 /**
  * A reply a bot wrote for the user, to an email, a Slack message or a Discord message it read with the user's
@@ -1158,17 +1255,24 @@ export type MemberSaid = MemberWho & { ref?: string; noUse?: true };
  * A member as their turn goes by them (chat.ts TurnOptions.member): MemberSaid, and `role` "admin" when Bops Cloud or
  * the owner's Mac found them an Admin as it took what they said (cloud/protocol.ts TurnMember.role, member-acts.ts
  * adminOf). An Admin's turn has every bot at Write and Your Apps at Write, whatever Workspace.memberAccess keeps for
- * them. Never kept on a Message, a thread or a session (saidOf): a role is orgo-web's, asked afresh each time.
+ * them. `coOwner`: with it, the owner made them the same as themself here ("Same as owner" in Team: member-access.ts
+ * isCoOwner), so their yes is the owner's, paying included. Neither is ever kept on a Message, a thread or a session
+ * (saidOf): a role is orgo-web's, asked afresh each time.
  */
-export type MemberTurn = MemberSaid & { role?: "admin" };
+export type MemberTurn = MemberSaid & { role?: "admin"; coOwner?: true };
 /** What a member said goes down as (Message.member, a thread's reply, a session's): MemberTurn without its role. */
 export function saidOf(m: MemberTurn): MemberSaid {
   const said: MemberTurn = { ...m };
   delete said.role;
+  delete said.coOwner;
   return said;
 }
-/** How one of the viewer's own acts in a shared workspace stands, until the owner's Bops has written it (Message.memberSend). */
-export type MemberSend = { state: "sending" | "waiting" | "failed"; error?: string; key: string };
+/**
+ * How one of the viewer's own acts in a shared workspace stands, until the owner's Bops has written it (Message.memberSend):
+ * on its way to the owner's Bops ("sending"), waiting for it to open ("waiting"), done by Bops Cloud and the bots'
+ * computers with no Mac at all ("cloud": never shown with the Mac's words), or not gone and why ("failed").
+ */
+export type MemberSend = { state: "sending" | "waiting" | "cloud" | "failed"; error?: string; key: string };
 
 /** A session is a long-running task on one screen of a bot's computer, shown as a thread. */
 export type Session = {
@@ -2005,7 +2109,8 @@ export type AppState = {
  * frozen, in error), or asleep with one of its routines well past its time (Orgo's waker didn't wake it:
  * Free hours used up, paused, unfunded), as Orgo said (`status`) at `at`: its routines wait for it, saying
  * why, and run on it once it's up again; the Mac never takes them over (runner-install.ts lookDown). A look
- * that finds it up clears it. Only a Mac writes it.
+ * that finds it up clears it. A Mac writes it. Bops Cloud writes one for a runner of a signed release that
+ * connects with none, and catches its version up after it updated itself (`by: "cloud"`, cloud/turns.ts recordRunner).
  */
 export type RunnerState = {
   status: "installing" | "running" | "failed" | "stopping";
@@ -2023,15 +2128,15 @@ export type RunnerState = {
   shared?: boolean;
 };
 
-/** A new task's words that put it on the user's Mac (lib/server/where.ts chooseWhere), and a routine's (routineOnMac). */
+/** A new task's words that put it on the user's Mac (lib/server/where.ts chooseWhere), and a routine's (routineHome). */
 export const MAC_WORDS = /\b(on|from|using|use|with) my (mac|macbook|laptop|computer)\b|\blocally\b|\bon this mac\b/i;
 
 /**
  * A routine that needs no computer: a reminder, or a chat run (a turn with the bot's tools; someone else's
- * routine is never one: lib/server/routines.ts run). It's always the Mac's (routineOnMac), as before runners:
- * a runner never runs one, whether a Mac is up or not, and Orgo never wakes a computer for one nor keeps one up
- * for it (the routines mirror's onMac). Bops Cloud can't run a turn with the bot's tools yet (cloud/agent.ts
- * answers the phone with none), so one due while no Mac is up runs once a Mac is up again, late.
+ * routine is never one: lib/server/routines.ts run). It's the Mac's (routineHome "mac"), as before runners, until
+ * Bops Cloud does reminders or routines for its workspace (Workspace.cloudDoes): a runner never runs one, whether a Mac
+ * is up or not, and Orgo never wakes a computer for one nor keeps one up for it (the routines mirror's onMac), so one due
+ * while no Mac is up runs once a Mac is up again, late.
  */
 export const needsNoComputer = (r: Pick<Routine, "reminder" | "run" | "fromOutside">) => !!r.reminder || (r.run === "chat" && !r.fromOutside);
 
@@ -2047,10 +2152,15 @@ function skillsOnMac(s: Pick<AppState, "bots" | "workspaces">, botId: string): b
   return [...(w?.skills ?? []), ...(w?.apps ?? [])].some((x) => x.status === "published" && botHasSkill(x, b));
 }
 
+/** What routineHome reads of a routine. */
+export type RoutineWhere = Pick<Routine, "botId" | "where" | "goal" | "reminder" | "run" | "fromOutside" | "deliverTo" | "procedure" | "macPick">;
+/** What routineHome reads of the state: the bots, their workspaces (skills, cloudDoes) and the channel links routines deliver to. */
+export type RoutineHomeState = Pick<AppState, "bots" | "workspaces"> & Partial<Pick<AppState, "channels">>;
+
 /**
- * Whether a routine's runs need the user's Mac (lib/server/runner.ts pinnedToMac), decided before a run starts
- * from what every Bops of theirs sees alike in the state (never a Mac's own rules, state.mac, but what a Mac
- * picked and kept with the routine), and never changed by how a run went:
+ * Whether a routine's runs needed the user's Mac before Bops Cloud did any part of them (Workspace.cloudDoes), decided
+ * before a run starts from what every Bops of theirs sees alike in the state (never a Mac's own rules, state.mac, but
+ * what a Mac picked and kept with the routine), and never changed by how a run went:
  * - a reminder or a chat run (needsNoComputer), always for now: chat is the backend's, and a bot's computer
  *   is only for work that needs one (a chat run that needs a computer starts a task, which runs on its bot's);
  * - any whose result goes to Slack, Telegram or Discord (a runner can't post there: their tokens are in
@@ -2065,11 +2175,7 @@ function skillsOnMac(s: Pick<AppState, "bots" | "workspaces">, botId: string): b
  * A task that reaches something only the user can give on its computer (their OK, a sign in) waits for it
  * there, its status saying so: it's never the Mac's for that.
  */
-export function routineOnMac(
-  state: Pick<AppState, "bots" | "workspaces">,
-  r: Pick<Routine, "botId" | "where" | "goal" | "reminder" | "run" | "fromOutside" | "deliverTo" | "procedure" | "macPick">,
-  b: Pick<Bot, "runsOn"> | undefined,
-): boolean {
+function onMacBefore(state: Pick<AppState, "bots" | "workspaces">, r: RoutineWhere, b: Pick<Bot, "runsOn"> | undefined): boolean {
   if (needsNoComputer(r)) return true;
   if (r.deliverTo?.kind === "channel" || r.procedure) return true;
   if (skillsOnMac(state, r.botId)) return true;
@@ -2080,17 +2186,49 @@ export function routineOnMac(
 }
 
 /**
+ * Where a routine's runs are done (lib/server/runner.ts pinnedToMac, runsHere; routines.ts run), from what every Bops of
+ * the user's and Bops Cloud see alike in the state, decided before a run starts:
+ * - "mac": the user's Mac runs it;
+ * - "computer": its bot's computer's runner runs it while that runner is up (none up and no part of cloudDoes: the Mac, as
+ *   before runners left anything to Bops Cloud);
+ * - "cloud": Bops Cloud does (a reminder on its clock; one whose bot has no computer, which it records as skipped with the
+ *   noComputer words).
+ * It reads Workspace.cloudDoes of the routine's bot's workspace. With neither `reminders` nor `routines` there, it's exactly
+ * as before (onMacBefore): "mac" where the Mac was needed, else "computer". With them:
+ * - a reminder: "cloud" with `reminders` (else "mac", as before);
+ * - with `routines`, the rest: "mac" for a result that goes to Telegram or Discord (posted from the Mac alone), one set to
+ *   run there (where "mac") or whose job says so (MAC_WORDS); otherwise "computer" (a chat run, a result to Slack, a
+ *   procedure or skills: the runner reads published skills; a bot set to the Mac, or the Mac's pick of it) for a bot with
+ *   a computer, and "cloud" for one with none.
+ */
+export function routineHome(state: RoutineHomeState, r: RoutineWhere, b: Pick<Bot, "runsOn"> | undefined): "mac" | "computer" | "cloud" {
+  const does = cloudDoesOf(state, r.botId);
+  if (r.reminder) return does.reminders ? "cloud" : "mac";
+  if (!does.routines) return onMacBefore(state, r, b) ? "mac" : "computer";
+  const d = r.deliverTo;
+  if (d?.kind === "channel" && state.channels?.find((l) => l.id === d.linkId)?.kind !== "slack") return "mac";
+  if (r.where === "mac" || MAC_WORDS.test(r.goal)) return "mac";
+  const bot = state.bots?.find((x) => x.id === r.botId);
+  return bot && workBot(bot, state.bots).computerId ? "computer" : "cloud";
+}
+
+/** Whether a routine's runs need the user's Mac (routineHome "mac"): what the app shows, and the Mac runs these (lib/server/runner.ts runsHere). */
+export function routineOnMac(state: RoutineHomeState, r: RoutineWhere, b: Pick<Bot, "runsOn"> | undefined): boolean {
+  return routineHome(state, r, b) === "mac";
+}
+
+/**
  * Why a routine's runs wait for its bot's computer, in a few words ("Max's computer is stopped"), when a
  * Mac's look found that computer down or asleep with its routines overdue (RunnerState.down) while its
  * runner runs them: they run there once it's up, never moved to the Mac. Undefined when nothing holds them
- * up, and for one the Mac runs (routineOnMac).
+ * up, and for one the Mac or Bops Cloud runs (routineHome).
  */
-export function computerWait(state: Pick<AppState, "bots" | "runners" | "workspaces">, r: Pick<Routine, "botId" | "enabled" | "where" | "goal" | "reminder" | "run" | "fromOutside" | "deliverTo" | "procedure" | "macPick">): string | undefined {
+export function computerWait(state: RoutineHomeState & Pick<AppState, "runners">, r: RoutineWhere & Pick<Routine, "enabled">): string | undefined {
   const b = state.bots.find((x) => x.id === r.botId);
   const w = b && workBot(b, state.bots);
   const id = w?.computerId?.toLowerCase();
   const x = id ? Object.entries(state.runners ?? {}).find(([k]) => k.toLowerCase() === id)?.[1] : undefined;
-  if (!r.enabled || !w || x?.status !== "running" || !x.down || routineOnMac(state, r, b)) return undefined;
+  if (!r.enabled || !w || x?.status !== "running" || !x.down || routineHome(state, r, b) !== "computer") return undefined;
   const st = x.down.status;
   return `${w.name}'s computer is ${st === "error" ? "broken" : st === "suspended" ? "asleep" : st}`;
 }
@@ -2426,9 +2564,19 @@ export type AppApproval = {
   action: string;
   resources: string[];
   preview: string;
-  kind?: "app" | "email" | "api" | "data" | "brain" | "mcp";
-  /** A call to an API with one of the user's keys: the key, its service, the method and the whole path. */
-  api?: { key: string; label: string; method: string; path: string };
+  /** `key`: a bot asking for one of the user's API keys (lib/server/keys.ts askForKey): its card is the Logins key form, and `resources` is the key's vault name. */
+  kind?: "app" | "email" | "api" | "data" | "brain" | "mcp" | "key";
+  /**
+   * A call to an API with one of the user's keys: the key, its service, the method and the whole path. `change`: a change
+   * to files in one go (lib/server/repo-change.ts), which is several calls: where, and each file.
+   */
+  api?: { key: string; label: string; method: string; path: string; change?: FileChange };
+  /**
+   * What the person gets, in the bot's own plain words ("Save the new button colour as a draft"): the card's headline,
+   * one line, at most 80 characters (lib/server/keys.ts plainReason). The bot's claim, never the truth of the call: the
+   * card's facts line (lib/permission.ts apiFacts) and Details say what is really sent. None: the action heads the card.
+   */
+  reason?: string;
   at: number;
   resume?: AskResume;
   reply?: AskAnswer;
@@ -2443,6 +2591,24 @@ export type AppApproval = {
   repoPlan?: string;
   /** Asked every time: no Always allow and no Allow for this thread (sandbox code, raw HTTP, a run naming no action; composio-mcp-chat.ts). */
   onceOnly?: boolean;
+};
+
+/**
+ * A change to files in a repository asked for in one go (lib/server/repo-change.ts change_files): the repository, the
+ * branch it goes on (`base`: made from it, when it's new), the commit the card was made from (`at`: the branch's, or
+ * its base's), which the yes builds on, and each file, added, changed or deleted, with its new size: only these go in.
+ * `mode`: a file that runs (git's 100755) as it was on that commit, which the yes keeps; any other is written 100644.
+ */
+export type FileChange = {
+  repo: string;
+  branch: string;
+  base?: string;
+  at: string;
+  /**
+   * `image`: a picture from the chat goes there, byte for byte: the copy the card shows (an upload on this Mac, `id`), the
+   * link a person wrote it at (`url`) when it came from one, and its size in pixels (`w`, `h`) as its own header says.
+   */
+  files: { path: string; op: "add" | "change" | "delete"; bytes?: number; mode?: "100755"; image?: { id?: string; url?: string; w?: number; h?: number } }[];
 };
 
 /** How the user answers a request (OpenCode's reply, Codex's ReviewDecision approved / approved_for_session / denied). */
@@ -2615,6 +2781,18 @@ export const quietNothing = (s: Session) => !!s.routineId && s.status === "done"
 
 /** A watch on a bot's screen (not a window on the user's Mac, not a web page with no screen). */
 export const isScreenWatch = (w: Watch) => !w.mac && !w.page;
+
+/**
+ * Who looks at a watch: "computer", its bot's computer (the runner there), where Bops Cloud has the bot's workspace's
+ * watches looked at there (Workspace.cloudDoes.watches), for a page or screen watch of a bot that works on a computer;
+ * else "mac", the user's Mac, as before (a window on the Mac always). Every Bops reads the same state, so a watch has
+ * one home.
+ */
+export function watchHome(state: Pick<AppState, "bots" | "workspaces">, w: Pick<Watch, "botId" | "mac">): "mac" | "computer" {
+  if (w.mac || !cloudDoesOf(state, w.botId).watches) return "mac";
+  const b = state.bots?.find((x) => x.id === w.botId);
+  return b && workBot(b, state.bots).computerId ? "computer" : "mac";
+}
 
 /** How often a web page watch is fetched, in minutes: the default, and the least. */
 export const PAGE_WATCH_DEFAULT_MIN = 30;

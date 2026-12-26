@@ -30,7 +30,7 @@ import {
 import { dropOlderMac, notifyMac } from "./tunnel.ts";
 import { messagesWritten, stateWritten } from "./live.ts";
 import { forgetTelemetryChoice } from "./analytics.ts";
-import { autoRoute, chatAutoFor, keepChatOn, nudgeRunners, recheckTurns, routedWorkspaces, turnRowsMayWrite } from "./turns.ts";
+import { autoRoute, chatAutoFor, clearTrouble, cloudDoesFor, keepChatOn, nudgeRunners, recheckTurns, routedWorkspaces, turnRowsMayWrite } from "./turns.ts";
 
 /**
  * The app's state, kept here for each user (protocol.ts, "The app's state in Bops Cloud"). Owner: edge builder.
@@ -328,6 +328,41 @@ async function removeMessages(c: pg.PoolClient, userId: string, ids: string[]) {
   );
 }
 
+/** Which of a chat's messages a delete takes: the ones named, or every one. */
+export type DeleteWhich = { all: true } | { ids: readonly string[] };
+/**
+ * Delete a chat's messages on the user's locked row, for a co-owner (members.ts cloudAct, change-routes.ts DELETE
+ * /api/chats/:chat/messages), as the owner's Mac deletes them (lib/server/remove.ts removeMessages): only that chat's, and
+ * one the owner kept "between us" (Message.secret) leaves the bots' answers to it kept the same. Nothing keeps a copy: the
+ * owner's Recently deleted is their own Mac's. When each that went was said (Message.at), for the chat's summary.
+ */
+export async function deleteChatMessages(c: pg.PoolClient, userId: string, chatId: string, which: DeleteWhich): Promise<number[]> {
+  const r = await c.query<{ id: string; at: string; role: string | null; secret: boolean }>(
+    `SELECT id, at, json->>'role' AS role, (json->'secret') = 'true'::jsonb AS secret FROM bops.chat_messages
+     WHERE user_id = $1 AND chat_id = $2 AND json IS NOT NULL ORDER BY at, seq`,
+    [userId, chatId],
+  );
+  const named = "all" in which ? null : new Set(which.ids);
+  const going = r.rows.filter((m) => !named || named.has(m.id));
+  if (named) {
+    // (remove.ts keepAnswersSecret: the bot's lines after one kept between us, until the user's next message.)
+    const beside: string[] = [];
+    let after = false;
+    for (const m of r.rows) {
+      if (m.role === "user") after = m.secret === true && named.has(m.id);
+      else if (after && m.role === "bot" && m.secret !== true && !named.has(m.id)) beside.push(m.id);
+    }
+    if (beside.length)
+      await c.query(`UPDATE bops.chat_messages SET json = json || '{"secret": true}'::jsonb, seq = nextval('bops.chat_seq'), updated_at = now() WHERE user_id = $1 AND id = ANY($2::text[]) AND json IS NOT NULL`, [userId, beside]);
+  }
+  await removeMessages(
+    c,
+    userId,
+    going.map((m) => m.id),
+  );
+  return going.map((m) => Number(m.at));
+}
+
 /**
  * Lock the user's row (making the empty one if there's none), so their writes go one at a time and seqs
  * land in order. A user deleted lately (bops.deleted_users, delete-user.ts) is refused (accountDeleted),
@@ -569,11 +604,17 @@ async function putOver(req: IncomingMessage, res: ServerResponse, user: CloudUse
       written = next;
     } else {
       // The switch of each workspace's chat as Bops Cloud keeps it (turns.ts keepChatOn): a Bops from before drops it,
-      // and one that never heard of a change of it (Bops Cloud may move a workspace by itself) doesn't have it yet.
-      // An account with no row, that Bops Cloud doesn't move workspaces for, and with no mark of that left: nothing to put back.
+      // and one that never heard of a change of it (Bops Cloud may move a workspace by itself) doesn't have it yet. So
+      // is what Bops Cloud does for each workspace (cloudDoesFor, in this transaction: Workspace.cloudDoes), put back or
+      // taken off. An account with no row, that Bops Cloud doesn't move workspaces for or do a part for, and with no mark
+      // of any left: nothing to put back.
       const rows = await routedWorkspaces(c, user.id);
       const on = chatAutoFor(user.id);
-      const kept = rows.size || on || (Array.isArray(written.workspaces) ? written.workspaces : []).some((w) => isObject(w) && w.chatAuto !== undefined) ? keepChatOn(written, rows, on) : written;
+      const does = await cloudDoesFor(c, user.id, written);
+      const marked = (Array.isArray(written.workspaces) ? written.workspaces : []).some(
+        (w) => isObject(w) && (w.chatAuto !== undefined || w.chatAutoOff !== undefined || w.chatTrouble !== undefined || w.cloudDoes !== undefined),
+      );
+      const kept = rows.size || on || does.size || marked ? keepChatOn(written, rows, on, does) : written;
       if (kept !== written) {
         written = kept;
         json = toJson(blobOf(kept));
@@ -607,6 +648,8 @@ async function putOver(req: IncomingMessage, res: ServerResponse, user: CloudUse
   if (!user.computer) void recheckTurns(user.id).catch((e: Error) => console.warn(`[state] turns recheck: ${e.message}`));
   // A runner set up, taken down or failed, a bot moved, a newer Mac: a workspace's chat may move (turns.ts autoRoute).
   if (!user.computer) void autoRoute(user.id, written);
+  // A bot moved or given a new computer: trouble said of a computer none of a workspace's bots works on any more goes.
+  if (!user.computer) void clearTrouble(user.id, null, written).catch((e: Error) => console.warn(`[state] trouble cleared: ${e.message}`));
 }
 
 /** A build from before: its whole state, messages and all, the Mac's own `version` kept as given. */

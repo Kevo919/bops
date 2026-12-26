@@ -401,8 +401,10 @@ await test("keys never in any answer, log line or the state", async () => {
 });
 
 await test("the proxy keeps saving to this desktop's window: POST without it is refused before the route", async () => {
-  const src = at("proxy.ts");
-  assert.match(src, /path === "\/api\/services" && method !== "GET" && \(!token \|\| !LOOPBACK\.has\(hostname\(host\)\) \|\| request\.headers\.has\("x-bops-remote"\) \|\| request\.cookies\.has\("bops_remote"\) \|\| !fromWindow\(request, token\)\)/);
+  assert.match(at("proxy.ts"), /from "@\/lib\/api-guard"|from "\.\/lib\/api-guard"/);
+  const src = at("lib/api-guard.ts"); // (scripts/test-proxy.mjs runs its answers.)
+  assert.match(src, /const desktop = \(\) => !!token && LOOPBACK\.has\(hostname\(host\)\) && !request\.headers\.has\("x-bops-remote"\) && cookieOf\(request, "bops_remote"\) === undefined && fromWindow\(request, token\);/);
+  assert.match(src, /if \(path === "\/api\/services" && method !== "GET" && !desktop\(\)\)/);
 });
 
 await test("each 'not set up yet' note links to its own row in Services, never to .env.local", async () => {

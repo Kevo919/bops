@@ -1,0 +1,75 @@
+# The Windows app for real, on GitHub's own Windows: its installer is built and installed, the installed app is opened,
+# looked at, closed, installed over, uninstalled and installed again, and the test suites run there. Nothing is
+# published: the installer stays on the runner, which is thrown away; only pictures of the new, empty app are kept.
+name: Windows app
+on:
+  push:
+    branches: ["windows-port", "claude/next"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  install:
+    if: github.repository != 'OrgoAI/bops'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --include=dev
+      - run: node scripts/test-windows-installer.mjs
+      - name: Build the installer
+        run: npm run app:build:win
+      - name: Install, open, look, close, install over, uninstall, install again
+        shell: powershell
+        run: scripts/check-windows-install.ps1 -Pictures "$env:RUNNER_TEMP\pictures"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-app-pictures
+          path: ${{ runner.temp }}\pictures
+          if-no-files-found: ignore
+          retention-days: 14
+
+  suites:
+    if: github.repository != 'OrgoAI/bops'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npx playwright install chromium
+      # The recorded browser tab's video is put together with it (test-browser-tab-e2e.mjs).
+      - run: choco install ffmpeg --no-progress -y
+      - run: npx next build
+      # Every suite, the ones Fork CI runs on Linux too: each runs to its end and its result is printed.
+      - name: Every suite on Windows, part ${{ matrix.part }} of 4
+        run: node scripts/run-other-suites.mjs --all --minutes=9 --shard=${{ matrix.part }}/4
+        env:
+          SKIP_ELECTRON: "1"

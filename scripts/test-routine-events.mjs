@@ -17,7 +17,7 @@ registerHooks({
     }
     return result;
   },
-  resolve(s, c, next) { return next(s === "next/server" ? "next/server.js" : s === "./lib/routine-hook" ? "./lib/routine-hook.ts" : s, c); } });
+  resolve(s, c, next) { return next(s === "next/server" ? "next/server.js" : ["./lib/routine-hook", "./lib/api-guard", "./routine-hook"].includes(s) ? `${s}.ts` : s, c); } });
 const { admitEvent, eventBody, eventLedger, eventSecretName, ingressLimit, verifyEvent, ROUTINE_EVENTS_ENABLED } = await import("../lib/server/routine-events.ts");
 const { routineHookPath } = await import("../lib/routine-hook.ts");
 const { POST } = await import("../app/api/routines/[id]/hook/route.ts");

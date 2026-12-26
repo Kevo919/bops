@@ -1,4 +1,7 @@
-import { APP_VERSION_HEADER, BOPS_STATE_LEVEL_HEADER, STATE_LEVEL, TELEMETRY_HEADER } from "@/cloud/protocol";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { APP_VERSION_HEADER, BOPS_STATE_LEVEL_HEADER, RUNNER_BUILD_HEADER, STATE_LEVEL, TELEMETRY_HEADER } from "@/cloud/protocol";
+import { onRunner } from "./persist";
 
 /**
  * This app's version: package.json's, set in the build (next.config.ts). Undefined when it isn't
@@ -7,24 +10,47 @@ import { APP_VERSION_HEADER, BOPS_STATE_LEVEL_HEADER, STATE_LEVEL, TELEMETRY_HEA
 export const appVersion = (): string | undefined => process.env.BOPS_APP_VERSION || undefined;
 
 /**
- * Whether this Mac may send usage events at all (README, Privacy): a production build of the app,
- * or BOPS_TELEMETRY=1 on another; never self-hosted or on a hosted server (BOPS_DATABASE_URL), and
- * never with BOPS_TELEMETRY=0 or DO_NOT_TRACK=1. The account's own switch is checked on top of this.
+ * Whether this Mac may send usage events at all (README, Privacy): only where its owner turned them on
+ * (BOPS_TELEMETRY=1, or Settings, Usage data). In this copy they're off until then, where OrgoAI's own
+ * releases have them on. Never self-hosted or on a hosted server (BOPS_DATABASE_URL), and never with
+ * DO_NOT_TRACK=1. The account's own switch is checked on top of this.
  */
 export function telemetryHere(): boolean {
   const env = process.env;
-  if (env.BOPS_SELF_HOSTED === "1" || env.BOPS_DATABASE_URL || env.BOPS_TELEMETRY === "0" || env.DO_NOT_TRACK === "1") return false;
-  return env.NODE_ENV === "production" || env.BOPS_TELEMETRY === "1";
+  if (env.BOPS_SELF_HOSTED === "1" || env.BOPS_DATABASE_URL || env.DO_NOT_TRACK === "1") return false;
+  return env.BOPS_TELEMETRY === "1";
 }
+
+/** This build's id (Next's .next/BUILD_ID beside the server), read once; undefined when there's none or it isn't one. */
+let buildId: string | null | undefined;
+export const buildIdHere = (): string | undefined => {
+  if (buildId === undefined) {
+    try {
+      const v = readFileSync(join(process.cwd(), ".next/BUILD_ID"), "utf8").trim();
+      buildId = /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : null;
+    } catch {
+      buildId = null;
+    }
+  }
+  return buildId ?? undefined;
+};
 
 /**
  * What tells Bops Cloud which app is calling, for every call to it (cloud/app-version.ts), which state
  * it may be given (STATE_LEVEL: once it has written a user's state, older Macs are kept out of it), and,
- * on a Mac that sends no usage events, that the cloud should send none for what it does either.
+ * on a Mac that sends no usage events, that the cloud should send none for what it does either. A
+ * computer's runner says its build too (RUNNER_BUILD_HEADER): Bops Cloud keeps the owner's record of a
+ * runner only for a version and build of a signed release (cloud/turns.ts recordRunner).
  */
 export const appHeaders = (): Record<string, string> => {
   const v = appVersion();
-  return { ...(v ? { [APP_VERSION_HEADER]: v } : {}), [BOPS_STATE_LEVEL_HEADER]: String(STATE_LEVEL), ...(telemetryHere() ? {} : { [TELEMETRY_HEADER]: "off" }) };
+  const build = onRunner() ? buildIdHere() : undefined;
+  return {
+    ...(v ? { [APP_VERSION_HEADER]: v } : {}),
+    [BOPS_STATE_LEVEL_HEADER]: String(STATE_LEVEL),
+    ...(telemetryHere() ? {} : { [TELEMETRY_HEADER]: "off" }),
+    ...(build ? { [RUNNER_BUILD_HEADER]: build } : {}),
+  };
 };
 
 /**

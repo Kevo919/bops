@@ -1,5 +1,5 @@
 import "server-only";
-import { allows as rulesAllow, alwaysRule, ruleFor } from "@/lib/permission";
+import { allows as rulesAllow, alwaysRule, ruleFor, taskWrite } from "@/lib/permission";
 import { computerStaysDown, live, type AppApproval, type AskAnswer, type AskReply, type AskResume, type Bot } from "@/lib/types";
 import type { MemberWho } from "@/lib/member-access";
 import { REPO_ASK_ACTION } from "@/lib/repos";
@@ -40,7 +40,7 @@ import { addMessage, bot, changeLanded, getState, id, ownerName, pullState, sess
  */
 
 /** What a tool call needs the user's OK for, in the request's own words (AppApproval). */
-export type AskSpec = Pick<AppApproval, "action" | "resources" | "preview" | "kind" | "api" | "askedFor" | "repoPlan" | "onceOnly">;
+export type AskSpec = Pick<AppApproval, "action" | "resources" | "preview" | "kind" | "api" | "askedFor" | "repoPlan" | "onceOnly" | "reason">;
 
 /** A tool's call needs the user's OK: the engine running it pauses there (askFor). */
 export class NeedsOk extends Error {
@@ -94,6 +94,7 @@ export function askFor(spec: AskSpec, place: AskPlace, resume: AskResume): AppAp
     ...(spec.askedFor ? { askedFor: spec.askedFor } : {}),
     ...(spec.repoPlan ? { repoPlan: spec.repoPlan } : {}),
     ...(spec.onceOnly ? { onceOnly: true } : {}),
+    ...(spec.reason ? { reason: spec.reason } : {}),
     at: Date.now(),
     resume,
   };
@@ -109,6 +110,8 @@ export function askFor(spec: AskSpec, place: AskPlace, resume: AskResume): AppAp
  * time again once they answer or Stop: the one after now, the times that came in the wait past (routines.ts pastWait).
  */
 function routinesFollow(asks: AppApproval[]) {
+  // (Each answered one once: the Bops that asked follows those another Bops answered as it reads them, settleAsks.)
+  for (const a of asks) if (a.reply) followed.add(a.id);
   const theirs = asks.filter((a) => a.routineId && a.threadId);
   const bots = new Set(theirs.map((a) => a.botId));
   if (bots.size)
@@ -121,10 +124,13 @@ function routinesFollow(asks: AppApproval[]) {
       .catch((e: Error) => console.warn(`[asks] routines: ${e.message}`));
 }
 
-/** What the bot is told when the user says no: their words (what to do instead), else that they said no. */
+/**
+ * What the bot is told when someone says no: their words (what to do instead), else that they said no, named as
+ * whoever answered (an Admin or a member in their own Bops: AskAnswer.member), the owner otherwise.
+ */
 export function declined(a: Pick<AppApproval, "reply">): string {
   const said = a.reply?.message?.trim();
-  return said ? `Declined: ${said}` : `Declined: ${ownerName()} said no. Don't do it, and don't do it another way.`;
+  return said ? `Declined: ${said}` : `Declined: ${answeredBy(a)} said no. Don't do it, and don't do it another way.`;
 }
 
 /**
@@ -137,6 +143,16 @@ export function threadAllows(botId: string, threadId: string | undefined, action
   const s = getState().sessions.find((x) => x.id === threadId);
   return !!s && s.botId === botId && (s.allowedAsks ?? []).includes(action);
 }
+
+/** Who answered an ask: the member or Admin who did, else the owner. */
+export const answeredBy = (a: Pick<AppApproval, "reply">) => a.reply?.member?.name?.trim() || ownerName();
+
+/** A task's step for a no: "Declined by <name>:" for a member's or an Admin's, "Declined by you:" for the owner's. */
+export const declinedStep = (a: Pick<AppApproval, "reply">) => {
+  const by = a.reply?.member ? `Declined by ${answeredBy(a)}:` : "Declined by you:";
+  // A callback, so the name is put in as it is ("$&" in a name is no pattern).
+  return declined(a).replace(/^Declined:/, () => by);
+};
 
 const mine = (a: AppApproval, me = stateDevice()) => (a.askedBy ?? null) === (me ?? null);
 
@@ -160,6 +176,10 @@ export function replyToAsk(askId: string, reply: AskReply, message?: string, mem
   if (a.action === REPO_ASK_ACTION && reply === "always") reply = "once";
   // One that always asks (AppApproval.onceOnly): a yes is for this call alone, never a rule or the thread.
   if (a.onceOnly && (reply === "always" || reply === "session")) reply = "once";
+  // A key's card is answered by saving it (or Done), never by a rule for the bot (keys.ts askForKey).
+  if (a.kind === "key" && (reply === "always" || reply === "session")) return "Save the key on its card.";
+  if (taskWrite(a) && reply === "always") return "A task's change is allowed once at a time: Allow once or Deny.";
+  if (taskWrite(a) && reply === "session") reply = "once";
   const me = stateDevice();
   const at = Date.now();
   const said = reply === "reject" ? message?.trim().slice(0, 2000) : undefined;
@@ -189,8 +209,10 @@ export function replyToAsk(askId: string, reply: AskReply, message?: string, mem
     if (!b) return;
     const added = alwaysRule(x.action, b.permissions);
     if (added) b.permissions = [...(b.permissions ?? []), added];
+    // The bot's other requests for that action, the same person's (an Always allow is theirs, not another member's), and
+    // never a task's write (taskWrite): that one waits for its own card.
     for (const y of s.appApprovals ?? [])
-      if (!y.reply && y.botId === x.botId && y.action !== REPO_ASK_ACTION && !y.onceOnly && ruleFor(b, y.action) === "allow") {
+      if (!y.reply && y.botId === x.botId && y.action !== REPO_ASK_ACTION && !y.onceOnly && ruleFor(b, y.action) === "allow" && !taskWrite(y) && (y.askedFor ?? null) === (x.askedFor ?? null)) {
         y.reply = { reply: "always", ...(me ? { by: me } : {}), at, ...(member ? { member } : {}) };
         answered.push(y);
       }
@@ -269,6 +291,19 @@ export async function takeAnswer(threadId: string): Promise<AppApproval | undefi
 
 /** Chat turns resuming here now (chat.ts resumeChat), by request id: each once. */
 const resuming = new Set<string>();
+/** Answered requests whose routine this Bops followed (routinesFollow), by id: each once. Forgotten as they go from the state. */
+const followed = new Set<string>();
+/** Routines' runs this Bops recorded as stopped elsewhere (settleAsks), by thread id: each once. */
+const stoppedRuns = new Set<string>();
+
+/** Forget what's no longer in the state (followed, stoppedRuns), now and then: both only keep a request or a run from being done twice. */
+function forgetGone() {
+  if (followed.size + stoppedRuns.size < 500) return;
+  const asks = new Set((getState().appApprovals ?? []).map((a) => a.id));
+  for (const id of followed) if (!asks.has(id)) followed.delete(id);
+  const threads = new Set(getState().sessions.map((s) => s.id));
+  for (const id of stoppedRuns) if (!threads.has(id)) stoppedRuns.delete(id);
+}
 
 /**
  * This Bops's own requests that were answered (here or on another of the user's Bops): a thread's run is picked up
@@ -276,12 +311,20 @@ const resuming = new Set<string>();
  * resumeChat). One stopped, or whose thread is over anyway, is taken out: nothing waits on it. Runs after every
  * change from elsewhere (store.ts watchArrivals), each time the user's state loads here (settleLoaded), and after a
  * reply or a stop here.
+ *
+ * One of a routine's run answered on another Bops (Bops Cloud for a teammate, in a workspace where everything goes
+ * through the cloud: cloud/members.ts) has its routine followed here, once (routinesFollow: Orgo's copy gets its next
+ * time again), as the Bops that answered would have if it could. One stopped elsewhere whose thread that Bops ended (a
+ * Stop Bops Cloud did, cloud/thread-acts.ts) has the run recorded as failed here, once, as its routine's own end would
+ * (sessions.ts routineEndedElsewhere): nothing else of that run is left to.
  */
 export function settleAsks() {
   const me = stateDevice();
   let threads = false;
+  const follow: AppApproval[] = [];
   for (const a of getState().appApprovals ?? []) {
     if (!a.reply || !mine(a, me) || a.resume?.engine === "held") continue;
+    if (a.routineId && !followed.has(a.id)) follow.push(a);
     if (a.threadId) {
       const t = session(a.threadId);
       if (!t || !live(t) || a.reply.reason === "stopped") {
@@ -294,6 +337,13 @@ export function settleAsks() {
         // Stopped elsewhere while it waited here: over here too, if it isn't yet (the Bops that stopped it ended it).
         const at = a.reply.at;
         if (t && live(t) && a.reply.reason === "stopped") void import("./sessions").then((m) => m.endStopped(t.id, at), () => {});
+        // Stopped, and its thread ended there: a routine's run is recorded as it would be had it ended here.
+        if (t && !live(t) && a.reply.reason === "stopped" && a.routineId && !stoppedRuns.has(t.id)) {
+          stoppedRuns.add(t.id);
+          void import("./sessions")
+            .then((m) => m.routineEndedElsewhere(t.id))
+            .catch((e: Error) => console.warn(`[asks] ${t.id}: ${e.message}`));
+        }
       } else threads = true;
     } else if (a.resume?.engine === "chat" && !resuming.has(a.id)) {
       resuming.add(a.id);
@@ -305,6 +355,8 @@ export function settleAsks() {
         .finally(() => resuming.delete(a.id));
     } else if (!a.resume || a.resume.engine !== "chat") takeOut(a.id);
   }
+  if (follow.length) routinesFollow(follow);
+  forgetGone();
   if (threads) void import("./sessions").then((m) => m.pickUpAnswered(), () => {});
   void takeOutOrphans().catch((e: Error) => console.warn(`[asks] orphans: ${e.message}`));
   void wakeForAnswers().catch((e: Error) => console.warn(`[asks] waking: ${e.message}`));

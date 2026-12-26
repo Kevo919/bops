@@ -4,36 +4,36 @@ import { useComputerWords, useOwnComputerWords, useComputerPlatform } from "./co
 
 import { screenMap, screenNo } from "@/lib/screens";
 import { askKind, chatAsks } from "@/lib/asks";
-import { alwaysScope, toDo } from "@/lib/permission";
+import { alwaysScope, apiDeletes, apiFacts, askHeadline, taskWrite } from "@/lib/permission";
 import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { trackEvent } from "@/lib/analytics";
 import { BLOCKER_ASK, BRAINS_ON, COMPACTED, live, ownerSent, pairChatId, routineSent, threadCompactBlocked, threadCompacts, threadRunner, waitingAsks, WAITING_FOR_OK, waitsForOk, withRemoteTyping, workBot, workspaceOf, TAPBACK_EMOJI, TAPBACKS, type AppApproval, type AppState, type Blocker, type Bot, type Chat, type MadeApp, type Message, type Session, type Tapback, type ThreadReply } from "@/lib/types";
 import { Tapback as TapbackBalloon, TapbackGlyph, tapbackVars } from "@/components/message-ui/tapback";
 import { Mascot } from "./mascot";
-import { OpenBotLocal, OpenInBrowser, OpenLink, OpenPreview } from "./panel-tabs";
+import { LocalOnly, OpenBotLocal, OpenInBrowser, OpenLink, OpenPreview } from "./panel-tabs";
 import { appCoders } from "@/lib/hosted-apps";
 import { appsShown } from "@/lib/apps-access";
 import { appsOwnShown } from "@/lib/apps-access";
 import { crmOpen } from "@/lib/crm-access";
-import { ANSWER_WAITS_LINE, REPLY_WAITS_LINE, askAnswerer, canAct, computerLine, isViewerOwn, ownerWho, readOnly, saidBy, saidName, screenAskMine, tellsThread, threadAnswerer, whereAnswerer, writesThread } from "@/lib/shared";
+import { ANSWER_WAITS_LINE, REPLY_WAITS_LINE, askAnswerer, canAct, computerLine, coOwnerHere, isViewerOwn, ownerWho, readOnly, saidBy, saidName, screenAskMine, tellsThread, threadAnswerer, whereAnswerer, writesThread } from "@/lib/shared";
 import { memberAct } from "./shared-act";
 import { MEMBER_STOP_MAX } from "@/cloud/protocol";
 import { CrmNote } from "./crm";
 import { AppChangeCard } from "./app-change";
 import { LookingAt, MadeAppLine } from "./made-apps";
 import { MacIcon } from "./mac-tab";
-import { AttachmentTray, MessageImages, useAttachments } from "./attachments";
+import { AttachmentTray, MessageFiles, MessageImages, useAttachments } from "./attachments";
 import { useComposerListen, withLine, type ComposerReceiver } from "./composer-bridge";
 import { ComposerInput } from "./composer-input";
 import { MicButton } from "./mic-button";
 import { ChatModelPick, chatModelHint } from "./chat-model";
 import { Fold } from "./fold";
 import { SaveSkillDialog } from "./skill-dialog";
-import { undash } from "./side-group";
+import { Chevron, undash } from "./side-group";
 import { SelectIcon, TickBar, TickRow, TrashIcon, UndoLine, useMessageDeletes, type Gone } from "./message-deletes";
 import { num, privacyOf } from "@/lib/privacy";
 import { compactBlocked } from "@/lib/chat-summary";
-import { ApiAsk, apiAskOf, apiCallOf, ApiNote } from "./keys";
+import { ApiAsk, apiAskOf, apiCallOf, ApiCalls, ApiNote, KeyAskCard, oneLine, quietCall, type ApiCall } from "./keys";
 import { BrainBadge, brainSignIn, openInTerminal, threadBadge } from "./brains";
 import { AGENTS, aiOf, hasProfile, hasTerminal, isCli, threadAgent, upper } from "@/lib/agents";
 import { AgentChip, AgentMark } from "./agent-marks";
@@ -43,8 +43,9 @@ import { AskInPlace, ChatAvatar, chatName, clockTime, memberAnswers, needsYou, p
 import { ReplyDrafts } from "./reply-drafts";
 import { ChatErrorCard } from "./chat-error";
 import { storedChatError } from "@/lib/chat-error";
-import { dropCitations, plainStep } from "@/lib/plain-words";
+import { dropCitations, isLocalLink, isTableRow as isRow, isTableRule as isRule, localOnlyLine, plainStep, plainTitle, tableCells as cells } from "@/lib/plain-words";
 import { SkillProposals } from "./skill-proposals";
+import { SkillDrafts } from "./skill-drafts";
 
 /** Light markdown for bot text: **bold** and [links](url). */
 /** How many messages a chat draws at first, and how many more each "Show earlier messages" adds. */
@@ -83,27 +84,74 @@ const isFileLink = (href: string) => /^(\/workspace\/|~\/|\/Users\/|file:\/\/\/)
 export function Rich({ text, botId }: { text: string; botId?: string }) {
   // Code blocks (ASCII diagrams, commands) keep their monospace layout; the rest is inline text.
   // A model's citation markers are for it, not for people: they go.
-  const blocks = dropCitations(text).split(/```[a-z0-9-]*\n?([\s\S]*?)```/g);
+  const blocks = dropCitations(text).split(/```[a-z0-9-]*\r?\n?([\s\S]*?)```/g);
   return (
     <LinkedBy.Provider value={botId}>
-      {blocks.map((b, i) =>
-        i % 2 ? (
-          <pre key={i} className="my-1.5 overflow-x-auto whitespace-pre rounded-xl bg-[color:var(--bops-tint)]/[0.045] px-3 py-2 font-mono text-[12px] leading-[17px] [overflow-wrap:normal]">
-            {b.replace(/\n$/, "")}
-          </pre>
-        ) : (
-          <Prose key={i} text={b} />
-        ),
-      )}
+      {blocks.map((b, i) => (i % 2 ? <CodeBlock key={i} code={b.replace(/\r?\n$/, "")} /> : <Prose key={i} text={b} />))}
     </LinkedBy.Provider>
   );
 }
 
-const isRow = (l: string) => /^\s*\|.*\|\s*$/.test(l);
-const isRule = (l: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
-const cells = (l: string) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+/** Past this many lines a block of code folds: a whole file pasted into a report is for whoever asks for it. */
+const CODE_FOLD_LINES = 15;
 
-/** Text between code blocks: Markdown tables become real tables, "# Headings" bold lines, the rest inline text. */
+/** A block of code in a reply: a short one (a command, a diagram) as it is; a long one behind a quiet line that opens it. */
+function CodeBlock({ code }: { code: string }) {
+  const [open, setOpen] = useState(false);
+  const lines = code.split("\n").length;
+  const pre = (
+    <pre className="my-1.5 overflow-x-auto whitespace-pre rounded-xl bg-[color:var(--bops-tint)]/[0.045] px-3 py-2 font-mono text-[12px] leading-[17px] [overflow-wrap:normal]">{code}</pre>
+  );
+  if (lines <= CODE_FOLD_LINES) return pre;
+  return (
+    <div className="my-1.5">
+      <button
+        type="button"
+        data-code-fold
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className="flex items-center gap-1.5 rounded-full bg-[color:var(--bops-tint)]/[0.045] px-3 py-1 text-[12px] leading-4 text-[color:var(--ht-6b6b6b)] outline-none hover:bg-[color:var(--bops-tint)]/[0.07] focus-visible:shadow-[0_0_0_1.5px_var(--h-0a0a0a)]"
+      >
+        {lines} lines of code
+        <Chevron open={open} />
+      </button>
+      {open && pre}
+    </div>
+  );
+}
+
+/** A web address in a message's text, up to the next space (a full stop or bracket after it is the sentence's). */
+const WEB_ADDRESS = /(https?:\/\/\S*[^\s.,;:!?)\]])/;
+
+/**
+ * `text` with a place to wrap (<wbr>) after each "/", ".", "?", "&" and "-" in its web addresses (never inside "//"),
+ * so a long address breaks between its parts and not mid-word. A part still wider than the bubble breaks anywhere
+ * (the bubble's [overflow-wrap:anywhere]); the words around it wrap as before, and the text itself is unchanged.
+ */
+function AddressBreaks({ text }: { text: string }) {
+  const parts = text.split(WEB_ADDRESS);
+  if (parts.length === 1) return <>{text}</>;
+  return (
+    <>
+      {parts.map((p, i) =>
+        i % 2 ? (
+          <Fragment key={i}>
+            {p.split(/(?<=[/.?&-])(?![/.?&-])/).map((s, j) => (
+              <Fragment key={j}>
+                {j > 0 && <wbr />}
+                {s}
+              </Fragment>
+            ))}
+          </Fragment>
+        ) : (
+          p
+        ),
+      )}
+    </>
+  );
+}
+
+/** Text between code blocks: Markdown tables become real tables (read as plainText reads them: lib/plain-words.ts), "# Headings" bold lines, the rest inline text. */
 function Prose({ text }: { text: string }) {
   const lines = text.split("\n");
   const out: React.ReactNode[] = [];
@@ -182,6 +230,15 @@ function Inline({ text }: { text: string }) {
   const openLocal = useContext(OpenBotLocal);
   const inBrowser = useContext(OpenInBrowser);
   const botId = useContext(LinkedBy);
+  // A workspace shared with the user: a bot's localhost link is on its computer. Someone who may use that bot's browser
+  // opens it there (inBrowser, below); anyone else can't reach it, so it's said as text, with where it opens.
+  const localOnly = useContext(LocalOnly);
+  const onlyThere = (href: string) => !!localOnly && isLocalLink(href) && !(botId && inBrowser?.may(botId, href));
+  const said = (words: string) => (
+    <span data-local-link>
+      <AddressBreaks text={words} /> <span className="text-[color:var(--ht-6b6b6b)]">({localOnlyLine(localOnly?.find((b) => b.id === botId)?.name)})</span>
+    </span>
+  );
   // A file that couldn't be opened says why right after the text, in place (never a browser alert), until the next try.
   const [failed, setFailed] = useState<string | null>(null);
   const openFile = async (href: string, label: string, browser: boolean) => {
@@ -193,7 +250,9 @@ function Inline({ text }: { text: string }) {
     if (browser || !openLink) window.open(url, "_blank");
     else openLink(url, label);
   };
-  const parts = text.split(/(\*\*[^*]+\*\*|\[[^\]]+\]\([^)\s]+\)|`[^`\n]+`)/g);
+  // A bare web address is a link too (bots write them plain, as their prompt asks), its own words its label; a full stop or
+  // bracket after it stays the sentence's (WEB_ADDRESS). A localhost one keeps its own, stricter end.
+  const parts = text.split(/(\*\*[^*]+\*\*|\[[^\]]+\]\([^)\s]+\)|`[^`\n]+`|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?![\w:-]|\.[\w-])(?:[/?#](?:[^\s)]*[^\s).,;:!?])?)?|https?:\/\/\S*[^\s.,;:!?)\]])/g);
   return (
     <>
       {parts.map((p, i) => {
@@ -202,7 +261,10 @@ function Inline({ text }: { text: string }) {
         if (code) return <code key={i} className="rounded-[5px] bg-[color:var(--bops-tint)]/[0.06] px-1 py-px font-mono text-[12.5px] [overflow-wrap:anywhere]">{code[1]}</code>;
         const bold = /^\*\*([^*]+)\*\*$/.exec(p);
         if (bold) return <strong key={i} className="font-semibold">{bold[1]}</strong>;
-        const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(p);
+        if (onlyThere(p)) return <Fragment key={i}>{said(p)}</Fragment>;
+        const named = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(p);
+        const link: readonly [string, string, string] | null = named ? [named[0], named[1], named[2]] : /^https?:\/\/\S+$/.test(p) ? [p, p, p] : null;
+        if (link && onlyThere(link[2])) return <Fragment key={i}>{said(link[1])}</Fragment>;
         if (link) {
           const page = link[2].startsWith("/api/pages/");
           return (
@@ -217,7 +279,7 @@ function Inline({ text }: { text: string }) {
                   void openFile(link[2], link[1], e.metaKey || e.ctrlKey || e.shiftKey);
                   return;
                 }
-                const local = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(link[2]);
+                const local = isLocalLink(link[2]);
                 // A bot's web page (a teammate's localhost link too: its app, on its computer), in its browser, in your control.
                 if (botId && inBrowser && !page && /^https?:/.test(link[2]) && !(e.metaKey || e.ctrlKey || e.shiftKey) && inBrowser.may(botId, link[2])) {
                   e.preventDefault();
@@ -236,11 +298,11 @@ function Inline({ text }: { text: string }) {
               }}
               className={page ? "inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 font-medium no-underline shadow-[0_0_0_1px_var(--h-e2e2df)] hover:bg-[color:var(--hb-f7f7f6)]" : "underline decoration-[color:var(--h-c9c9c6)] underline-offset-2 hover:decoration-ink"}
             >
-              {link[1]}
+              <AddressBreaks text={link[1]} />
             </a>
           );
         }
-        return <Fragment key={i}>{p}</Fragment>;
+        return <AddressBreaks key={i} text={p} />;
       })}
       {failed && (
         <span role="alert" className="text-[12.5px] text-[color:var(--ht-b42318)]">
@@ -253,8 +315,8 @@ function Inline({ text }: { text: string }) {
 }
 
 /**
- * A bot's ask to sign in for it (Message.signIn): its browser opened at that page, in the viewer's control, for someone
- * who may use it; nothing for anyone else (its words say what it needs).
+ * A bot's ask to sign in for it (Message.signIn): its browser opened at that page, in its own tab (`here`), in the
+ * viewer's control, for someone who may use it; nothing for anyone else (its words say what it needs).
  */
 function SignInAsk({ botId, url, state }: { botId: string; url: string; state: AppState }) {
   const inBrowser = useContext(OpenInBrowser);
@@ -262,7 +324,7 @@ function SignInAsk({ botId, url, state }: { botId: string; url: string; state: A
   if (!inBrowser || !b || !/^https?:\/\//i.test(url) || !inBrowser.may(botId)) return null;
   return (
     <div className="flex pt-0.5">
-      <button onClick={() => inBrowser.open(botId, url)} data-sign-in-ask className="rounded-full bg-[color:var(--hb-0a0a0a)] px-3.5 py-1.5 text-[13px] font-semibold leading-4 text-[color:var(--bops-on-fill)]">
+      <button onClick={() => inBrowser.open(botId, url, true)} data-sign-in-ask className="rounded-full bg-[color:var(--hb-0a0a0a)] px-3.5 py-1.5 text-[13px] font-semibold leading-4 text-[color:var(--bops-on-fill)]">
         {`Sign in in ${b.name}'s browser`}
       </button>
     </div>
@@ -428,18 +490,19 @@ export function ChatView({
   const [saving, setSaving] = useState<{ botId: string; chatId: string } | null>(null);
   // Stable, so the dialog's own timers aren't reset by every state poll.
   const closeSaving = useCallback(() => setSaving(null), []);
+  const mayDelete = !state.shared || coOwnerHere(state);
   const rowProps = (m: Message) => ({
     replyCount: replyCount.get(m.id) ?? 0,
     root: m.replyTo ? messages.find((x) => x.id === m.replyTo) : undefined,
     onReply: () => startReply(m),
     onOpenReplies: () => setRepliesOpen(m.replyTo ?? m.id),
     onShowMac,
-    // A shared workspace's messages are its owner's: never deleted from here.
-    onDelete: state.shared ? undefined : () => deletes.remove(m.chatId, [m], { mine: saidBy(m, state) === "you" }),
+    // A shared workspace's messages are its owner's, and a co-owner's, to delete (mayDelete).
+    onDelete: !mayDelete ? undefined : () => deletes.remove(m.chatId, [m], { mine: saidBy(m, state) === "you" }),
   });
   // Select messages (the chat's menu): the ones picked, in this chat only; Esc leaves it.
   const [selecting, setSelecting] = useState<{ chat: string; ids: string[] } | null>(null);
-  const ticking = selecting?.chat === c.id && !state.shared ? selecting : null;
+  const ticking = selecting?.chat === c.id && mayDelete ? selecting : null;
   const ticked = useMemo(() => new Set(ticking?.ids ?? []), [ticking]);
   const tick = (id: string) => setSelecting((x) => (x && x.chat === c.id ? { ...x, ids: x.ids.includes(id) ? x.ids.filter((y) => y !== id) : [...x.ids, id] } : x));
   useEffect(() => {
@@ -455,8 +518,8 @@ export function ChatView({
   }, [ticking]);
   // Delete all messages (the chat's menu), asked in place of the message box first.
   const [clearing, setClearing] = useState<string | null>(null);
-  const askingClear = clearing === c.id && !state.shared && messages.length > 0;
-  const keptDays = privacyOf(state).deletedDays;
+  const askingClear = clearing === c.id && mayDelete && messages.length > 0;
+  const keptDays = state.shared ? 0 : privacyOf(state).deletedDays;
   const repliedAfterUser = messages.slice(lastUserIdx + 1).some((m) => m.role === "bot");
   // Compact (the chat's menu): every message up to now into the chat's summary, and its bots read it afresh from here
   // (lib/server/chat-summary.ts). The owner's, and in a shared workspace a member's with Write on every bot in it, as
@@ -514,11 +577,26 @@ export function ChatView({
   }, [c.id, c.readAt, lastAt]);
 
   // What the user just sent shows at once, before the server has it (then the real message takes its place).
-  const [pending, setPending] = useState<{ id: string; chatId: string; text: string; at: number; previews?: string[] }[]>([]);
+  const [pending, setPending] = useState<{ id: string; chatId: string; text: string; at: number; previews?: string[]; files?: { name: string; size: number }[] }[]>([]);
   // When each of the last few messages went, so the real copy can carry on its pending one's motion (arrivalOf).
   const [sent, setSent] = useState<{ chatId: string; text: string; at: number }[]>([]);
-  // Images about to go with the next message (the + button, pasting, or dropping them on the chat).
-  const attach = useAttachments();
+  // Images and files about to go with the next message (the + button, pasting, or dropping them on the chat). A file
+  // goes where the chat's bot works: in a group, the main bot's (else its first bot's) computer.
+  const fileBot = solo ?? members.find((m) => m.isMain) ?? members[0];
+  // In a workspace shared with the user, that computer is the owner's: a file goes there for an Admin, who has Write on
+  // the chat's bots and Use its computer (Bops Cloud checks it again: cloud/members.ts filesIn; Orgo's uploads take no
+  // Member yet: FILES_ADMINS_ONLY), and a picture goes as a file too, since one for the model to look at would stay on
+  // this Mac. Anyone else adding one is told why.
+  const filesWhy = !state.shared
+    ? null
+    : !canAct(state, c.botIds)
+      ? "You can watch these bots, not add files for them."
+      : state.shared.role !== "admin"
+        ? "Only the owner and Admins can add files here for now."
+        : state.shared.computer !== true
+          ? "The owner hasn't let you use this bot's computer, so you can't add files for it."
+          : null;
+  const attach = useAttachments(() => (filesWhy ? undefined : fileBot?.id), { asFiles: () => !!state.shared });
   // What the Preview tab's Select and Draw put in the box (composer-bridge.tsx), never sent by themselves: its
   // pictures' keys in the tray and its lines in the draft (each with where it is in the page's code, never shown), so
   // the message that goes with any of them still there is tagged appNote, and carries those lines' code for the bot.
@@ -562,25 +640,68 @@ export function ChatView({
     const t = setTimeout(() => setMicError(null), 6000);
     return () => clearTimeout(t);
   }, [micError]);
-  const attaching = attach.items.filter((a) => a.status !== "failed");
+  // What's in this chat's box: images, and the files added for one of its bots (a file added in another chat stays
+  // there, still uploading, for when you go back).
+  const tray = attach.items.filter((a) => a.kind === "image" || (!!a.botId && c.botIds.includes(a.botId)));
+  const attaching = tray.filter((a) => a.status !== "failed");
+  // Messages go to the server in the order they were sent, each after the one before (one waiting on a big file holds
+  // the next back, so the bot never answers the next before the file's there).
+  const sending = useRef(new Map<string, Promise<unknown>>());
+  const inTurn = async (chatId: string, go: () => Promise<unknown>) => {
+    const before = sending.current.get(chatId) ?? Promise.resolve();
+    const mineGoes = before.catch(() => {}).then(go);
+    sending.current.set(chatId, mineGoes);
+    await mineGoes.finally(() => sending.current.get(chatId) === mineGoes && sending.current.delete(chatId));
+  };
+  // The chat showing now, so words put back after a refusal (backInBox) go only into the box they came from.
+  const showing = useRef(c.id);
+  useEffect(() => {
+    showing.current = c.id;
+  });
+  // Words that didn't go, with nothing of them kept to try again: back in the box while it's still empty, with what they replied to.
+  const backInBox = (chatId: string, text: string, was: Message | null) => {
+    if (showing.current !== chatId) return;
+    if (text) setDraft((d) => (d.trim() ? d : text));
+    if (was) setReplying((r) => r ?? was);
+  };
+  // The files that didn't make it, under the box.
+  const sayFailed = (failed: { name: string; error: string }[]) =>
+    failed.length && setMicError(failed.length === 1 ? `${failed[0].name} didn't go: ${failed[0].error}` : `${failed.length} of them didn't go: ${failed[0].error}`);
   const send = async () => {
     // What's in the box as it is now (task 94): an accessibility client or an input method can put words in without an
     // input event, so the draft caught up only on the box's blur, after the first Send had read it empty.
     const typed = (document.getElementById("composer") as HTMLTextAreaElement | null)?.value;
     const text = (typed ?? draft).trim();
     if (!text && !attaching.length) return;
-    // In a shared workspace (the viewer has Write on every bot here): their words go to the owner's Bops through
-    // Bops Cloud (shared-act.ts), shown as theirs at once. Pictures stay on this Mac (view-only.ts uploads).
+    // In a shared workspace (the viewer has Write on every bot here): their words, and the files they put on the owner's
+    // computer, go to the owner's Bops through Bops Cloud (shared-act.ts), shown as theirs at once. Pictures for the model
+    // stay on this Mac (view-only.ts uploads): the box adds them as files here.
     if (state.shared) {
-      if (attaching.length || !text) return setMicError("Pictures can't be sent in a shared workspace.");
+      if (attaching.some((a) => a.kind === "image")) return setMicError("Pictures can't be sent in a shared workspace.");
+      const items = attaching;
+      const chatId = c.id;
+      const was = replying;
+      const replyTo = was?.id;
       setDraft("");
       setReplying(null);
-      const mine = { id: `pending_${Date.now()}`, chatId: c.id, text, at: Date.now() };
+      attach.release(tray.map((a) => a.key));
+      const filed = items.map((a) => ({ name: a.name, size: a.size }));
+      const mine = { id: `pending_${Date.now()}`, chatId, text, at: Date.now(), files: filed.length ? filed : undefined };
       setPending((p) => [...p, mine]);
-      setSent((x) => [...x.slice(-19), { chatId: c.id, text, at: mine.at }]);
-      const r = await memberAct({ act: "chat", chatId: c.id, text, ...(replying ? { replyTo: replying.id } : {}) });
-      setPending((p) => p.filter((x) => x.id !== mine.id));
-      if (!r.ok && r.error) setMicError(r.error);
+      setSent((x) => [...x.slice(-19), { chatId, text, at: mine.at }]);
+      // Once its files are on the owner's computer, after the message sent before it: Bops Cloud names them on the message.
+      await inTurn(chatId, async () => {
+        const got = await Promise.all(items.map((a) => a.done));
+        const files = got.flatMap((x) => (x && "file" in x ? [x.file] : []));
+        sayFailed(got.flatMap((x) => (x && "failed" in x ? [x.failed] : [])));
+        if (text || files.length) {
+          const r = await memberAct({ act: "chat", chatId, text, ...(replyTo ? { replyTo } : {}), ...(files.length ? { files } : {}) });
+          if (!r.ok && r.error) setMicError(r.error);
+          // (Refused before it was kept to try again under their message: a file not ready anymore, Bops not reached.)
+          if (!r.ok && r.unsent) backInBox(chatId, text, was);
+        }
+        setPending((p) => p.filter((x) => x.id !== mine.id));
+      });
       return;
     }
     const items = attaching;
@@ -590,28 +711,50 @@ export function ChatView({
     const aboutApp = items.some((a) => fromApp.current.keys.has(a.key)) || [...fromApp.current.lines.keys()].some((l) => text.includes(l));
     fromApp.current = { keys: new Set(), lines: new Map() };
     // Every preview in the tray (the failed ones too), let go once the pending copy showing them has gone.
-    const previews = attach.items.map((a) => a.preview);
+    const previews = tray.flatMap((a) => (a.preview ? [a.preview] : []));
+    const was = replying;
     setDraft("");
     setReplying(null);
-    attach.clear();
-    const mine = { id: `pending_${Date.now()}`, chatId: c.id, text, at: Date.now(), previews: items.length ? items.map((a) => a.preview) : undefined };
+    attach.release(tray.map((a) => a.key));
+    const pics = items.flatMap((a) => (a.preview ? [a.preview] : []));
+    const filed = items.filter((a) => a.kind === "file").map((a) => ({ name: a.name, size: a.size }));
+    const mine = { id: `pending_${Date.now()}`, chatId: c.id, text, at: Date.now(), previews: pics.length ? pics : undefined, files: filed.length ? filed : undefined };
     const drop = () => {
       setPending((p) => p.filter((x) => x.id !== mine.id));
       previews.forEach((u) => URL.revokeObjectURL(u));
     };
     setPending((p) => [...p, mine]);
     setSent((s) => [...s.slice(-19), { chatId: c.id, text, at: mine.at }]);
-    // Shows at once; goes once its images have finished uploading (usually they already have).
-    const images = (await Promise.all(items.map((a) => a.done))).filter((x) => !!x);
-    if (!text && !images.length) return drop();
     // Only a pick the bot can run now goes; one that can't anymore is let go (boxAgents).
     const pick = solo && agentPicks[c.id] ? boxAgents(state, solo, agentPicks[c.id], boxKeys).picked?.id : undefined;
     if (agentPicks[c.id] && !pick) dropPick();
-    await post(`/api/chats/${encodeURIComponent(c.id)}/messages`, { text, replyTo: replying?.id, images: images.length ? images : undefined, lookingAt: looking?.id, ...(pick ? { agent: pick } : {}), ...(aboutApp ? { appNote: true } : {}), ...(picks.length ? { picks } : {}) }).finally(drop);
+    const chatId = c.id;
+    const replyTo = replying?.id;
+    const lookingAt = looking?.id;
+    // Shows at once; goes once its images and files have finished uploading (usually they already have), after the
+    // message sent before it. One that didn't make it says so under the box.
+    const go = async () => {
+      const got = await Promise.all(items.map((a) => a.done));
+      const images = got.flatMap((x) => (x && "pic" in x ? [x.pic] : []));
+      const files = got.flatMap((x) => (x && "file" in x ? [x.file.id] : []));
+      sayFailed(got.flatMap((x) => (x && "failed" in x ? [x.failed] : [])));
+      if (!text && !images.length && !files.length) return drop();
+      const res = await post(`/api/chats/${encodeURIComponent(chatId)}/messages`, { text, replyTo, images: images.length ? images : undefined, files: files.length ? files : undefined, lookingAt, ...(pick ? { agent: pick } : {}), ...(aboutApp ? { appNote: true } : {}), ...(picks.length ? { picks } : {}) })
+        .finally(drop)
+        .catch(() => null);
+      // Not taken (a file not ready anymore, Bops Cloud not reached): said under the box, and the words put back, never gone without a word.
+      if (!res?.ok) {
+        setMicError(((await res?.json().catch(() => null)) as { error?: string } | null)?.error ?? "That didn't send. Try again.");
+        backInBox(chatId, text, was);
+      }
+    };
+    await inTurn(chatId, go);
   };
-  const filesOf = (d: DataTransfer | null) => [...(d?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+  const filesOf = (d: DataTransfer | null) => [...(d?.files ?? [])];
   // Sent messages the server's state doesn't have yet.
   const waiting = pending.filter((p) => p.chatId === c.id && !messages.some((m) => m.role === "user" && m.text === p.text && m.at >= p.at - 5000));
+  // The person writing here, or what they just sent still on its way: the header's and an empty chat's idle bot looks down at the box.
+  const listening = !!draft.trim() || waiting.length > 0;
 
   // What was already here when the chat opened just shows; only what arrives while it's open moves
   // in. Seeded once per chat, during render (an effect would be a frame late), with every message,
@@ -651,22 +794,41 @@ export function ChatView({
   const width = wide ? "mx-auto w-full max-w-[680px]" : "";
   // A delete's line: one message's where it was (before the first message shown after it), more over the message box.
   const deletedHere = linesFor(deletes.gone, c.id, visible);
+  // A bot's calls to one service in a row (keys.tsx oneLine), one line: the first's row says them all, the rest show
+  // nothing. Not across a delete's line or a quarter of an hour (the time over the next); a call with a thread's chip
+  // under it is a line of its own, so nothing after it goes above the chip; and none while picking messages, where
+  // each is its own row.
+  const callRuns = new Map<string, ApiCall[]>();
+  const inRun = new Set<string>();
+  let run: { calls: ApiCall[]; at: number } | null = null;
+  for (const m of ticking ? [] : visible) {
+    const call = apiCallOf(m);
+    const chip = chipsFor(m).length > 0;
+    if (call && run && !chip && oneLine(run.calls[0], call) && m.at - run.at <= 15 * 60_000 && !deletedHere.before.has(m.id)) {
+      run.calls.push(call);
+      run.at = m.at;
+      inRun.add(m.id);
+      continue;
+    }
+    run = call && quietCall(call) && !chip ? { calls: [call], at: m.at } : null;
+    if (run) callRuns.set(m.id, run.calls);
+  }
 
   return (
     <PairOpen.Provider value={(id, focus) => setPair({ id, focus })}>
     <main
       className="relative flex min-h-0 min-w-0 flex-1 flex-col border-r border-[color:var(--h-ececea)] bg-white"
       onDragOver={(e) => {
-        // Nothing's sent in a shared workspace, so it takes no images (the window refuses them: bops-app.tsx).
-        if (state.shared || ![...e.dataTransfer.types].includes("Files")) return;
+        if (![...e.dataTransfer.types].includes("Files")) return;
         e.preventDefault();
-        if (!dropping) setDropping(true);
+        // (One that can't add files here is told why as it drops: filesWhy.)
+        if (!dropping && !filesWhy) setDropping(true);
       }}
       onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropping(false)}
       onDrop={(e) => {
         e.preventDefault();
         setDropping(false);
-        if (state.shared) return;
+        if (filesWhy) return setMicError(filesWhy);
         const files = filesOf(e.dataTransfer);
         if (files.length) {
           attach.add(files);
@@ -676,7 +838,9 @@ export function ChatView({
     >
       {dropping && (
         <div className="pointer-events-none absolute inset-3 z-[40] flex items-center justify-center rounded-[20px] border-2 border-dashed border-[color:var(--h-0a0a0a)]/25 bg-white/85 backdrop-blur-[2px]">
-          <span className="text-[14px] font-medium text-[color:var(--ht-3a3a38)]">Drop images to send {solo ? `to ${solo.name}` : "to the group"}</span>
+          <span className="text-[14px] font-medium text-[color:var(--ht-3a3a38)]">
+            {state.shared ? `Drop to put it on ${fileBot ? `${workBot(fileBot, state.bots).name}'s` : "the bot's"} Desktop` : `Drop images or files to send ${solo ? `to ${solo.name}` : "to the group"}`}
+          </span>
         </div>
       )}
       {pair && <PairSheet state={state} pairId={pair.id} focusId={pair.focus} onClose={() => setPair(null)} />}
@@ -697,8 +861,8 @@ export function ChatView({
       <div className={`absolute ${onBack ? "right-3" : "right-5"} top-[18px] z-10 flex items-center gap-2`}>
         {/* The chat's own menu (a bot's chat, like Call): Save as skill rereads this chat for how the bot did a job.
             Neither in a shared workspace: its bots are the owner's to call and teach. */}
-        {/* A group's has Compact, Select messages and Delete all messages only. A shared workspace's, Compact alone, for a member with Write. */}
-        {(solo ? !call : messages.length > 0) && (!state.shared || mayCompact) && (
+        {/* A group's has Compact, Select messages and Delete all messages only. A shared workspace's, Compact alone, for a member with Write, and the deletes for a co-owner. */}
+        {(solo ? !call : messages.length > 0) && (!state.shared || mayCompact || mayDelete) && (
           <MoreMenu
             key={c.id}
             label="More"
@@ -706,7 +870,7 @@ export function ChatView({
             items={[
               ...(solo && !state.shared ? [{ label: "Save as skill", icon: <SkillIcon />, onClick: () => setSaving({ botId: solo.id, chatId: c.id }) }] : []),
               ...(mayCompact ? [{ label: "Compact", icon: <CompactIcon />, off: compactOff ?? undefined, onClick: () => void compact() }] : []),
-              ...(messages.length && !state.shared
+              ...(messages.length && mayDelete
                 ? [
                     { label: "Select messages", icon: <SelectIcon />, onClick: () => (setClearing(null), setSelecting({ chat: c.id, ids: [] })) },
                     { label: "Delete all messages", icon: <TrashIcon />, danger: true, onClick: () => (setSelecting(null), setClearing(c.id)) },
@@ -744,7 +908,7 @@ export function ChatView({
           ) : (
             <>
               <button onClick={() => solo && onShowBot(solo.id)} aria-label={solo ? `${solo.name}'s profile` : "Chat profile"} title={solo ? `${solo.name}'s profile` : undefined} className="relative top-2 z-10">
-                <ChatAvatar chat={c} bots={state.bots} size={40} />
+                <ChatAvatar chat={c} bots={state.bots} size={40} life listening={listening} />
               </button>
               <div className="relative flex flex-col items-center rounded-[14px] bg-white px-3.5 pb-1.5 pt-2.5 shadow-[0_0_0_1px_var(--h-e6e6e3),0_6px_16px_-8px_var(--h-00000020)] max-md:max-w-[calc(100%-24px)]">
                 <span className="text-[14px] font-semibold leading-[18px] max-md:max-w-full max-md:truncate">{chatName(c, state.bots)}</span>
@@ -758,7 +922,7 @@ export function ChatView({
           {/* An empty chat invites whoever can start it (the owner, or a teammate with Write on its bot) and offers a first ask. */}
           {messages.length === 0 && (!state.shared || (!!solo && state.shared.levels?.[solo.id] === "write")) && (
             <div className="m-auto flex max-w-[360px] flex-col items-center gap-3 py-10 text-center">
-              {solo && <Mascot botId={solo.id} color={solo.color} size={64} live chatId={c.id} />}
+              {solo && <Mascot botId={solo.id} color={solo.color} size={64} live chatId={c.id} life listening={listening} />}
               <p className="text-[14px] leading-5 text-[color:var(--ht-6b6b6b)]">
                 {solo
                   ? solo.isMain
@@ -793,12 +957,14 @@ export function ChatView({
             </button>
           )}
           {visible.map((m, i) => {
+            if (inRun.has(m.id)) return null;
             const prev = i === 0 ? messages[hiddenCount - 1] : visible[i - 1];
             const gap = !prev || m.at - prev.at > 15 * 60_000;
             const row = (
               <MessageRow
                 m={m}
                 state={state}
+                apiRun={callRuns.get(m.id)}
                 showSender={c.kind === "group" || (!!m.botId && m.botId !== solo?.id)}
                 continued={!!prev && prev.role === m.role && prev.botId === m.botId && prev.member?.userId === m.member?.userId && !gap}
                 sessionById={sessionById}
@@ -841,7 +1007,8 @@ export function ChatView({
             // Up from the composer as you send it (not again when you come back to the chat before it lands).
             <div key={p.id} className={`flex max-w-[86%] flex-col items-end gap-1 self-end ${seen.has(p.id) ? "" : "motion-send-in"}`}>
               {p.previews && <MessageImages previews={p.previews} />}
-              {p.text && <div className="whitespace-pre-wrap rounded-[18px] bg-[color:var(--hb-0a0a0a)] px-3.5 py-2 text-[14px] leading-5 text-[color:var(--bops-on-fill)] [overflow-wrap:anywhere]">{p.text}</div>}
+              {p.files && <MessageFiles files={p.files} />}
+              {p.text && <div className="whitespace-pre-wrap rounded-[18px] bg-[color:var(--hb-0a0a0a)] px-3.5 py-2 text-[14px] leading-5 text-[color:var(--bops-on-fill)] [overflow-wrap:anywhere]"><AddressBreaks text={p.text} /></div>}
             </div>
           ))}
           {c.typing.map((b) => {
@@ -987,28 +1154,25 @@ export function ChatView({
               e.preventDefault();
               void send();
             }}
-            className={`flex flex-col rounded-[22px] bg-white py-2 ${state.shared ? "pl-4" : "pl-2"} pr-2 shadow-[0_0_0_1px_var(--h-e2e2df)]`}
+            className="flex flex-col rounded-[22px] bg-white py-2 pl-2 pr-2 shadow-[0_0_0_1px_var(--h-e2e2df)]"
           >
-            <AttachmentTray items={attach.items} onRemove={attach.remove} />
+            <AttachmentTray items={tray} onRemove={attach.remove} />
             <div className="flex items-end gap-2">
-            {/* No pictures in a shared workspace: they'd stay on this Mac (view-only.ts uploads). */}
-            {!state.shared && (
+            {/* In a shared workspace, files only, on the owner's computer (filesWhy says why not): pictures would stay on this Mac (view-only.ts uploads). */}
             <button
               type="button"
-              onClick={() => filePicker.current?.click()}
-              aria-label="Attach images"
-              data-tip="Attach images · or paste / drop them"
+              onClick={() => (filesWhy ? setMicError(filesWhy) : filePicker.current?.click())}
+              aria-label="Add images or files"
+              data-tip={state.shared ? "Add files · they go on the bot's computer" : "Add images or files · or paste / drop them"}
               className="flex size-[30px] shrink-0 items-center justify-center rounded-full text-[color:var(--ht-6b6b6b)] hover:bg-[color:var(--hb-f2f2f0)] hover:text-ink"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
                 <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
               </svg>
             </button>
-            )}
             <input
               ref={filePicker}
               type="file"
-              accept="image/*"
               multiple
               hidden
               onChange={(e) => {
@@ -1023,8 +1187,11 @@ export function ChatView({
               onChange={setDraft}
               onPaste={(e) => {
                 const files = filesOf(e.clipboardData);
-                if (!files.length || state.shared) return;
+                if (!files.length) return;
+                // Words copied with a picture of them (cells from a sheet, a paragraph from a document): pasted as words where files can't go.
+                if (filesWhy && e.clipboardData.types.includes("text/plain")) return;
                 e.preventDefault();
+                if (filesWhy) return setMicError(filesWhy);
                 attach.add(files);
               }}
               onKeyDown={(e) => e.key === "Escape" && replying && (e.stopPropagation(), setReplying(null))}
@@ -1365,7 +1532,7 @@ function CompactedLine({ m, state, className = "" }: { m: Message; state: AppSta
       </CompactRule>
       {open && summary && (
         <div className="w-full max-w-[520px] whitespace-pre-wrap rounded-[14px] bg-[color:var(--hb-f7f7f6)] px-3.5 py-2.5 text-[13px] leading-[19px] text-[color:var(--ht-3a3a38)] [overflow-wrap:anywhere]">
-          {summary.text || (summary.rebuild ? "Writing the summary again." : "Nothing in it now.")}
+          <AddressBreaks text={summary.text || (summary.rebuild ? "Writing the summary again." : "Nothing in it now.")} />
         </div>
       )}
     </div>
@@ -1424,12 +1591,14 @@ type RowProps = {
   root?: Message;
   onReply: () => void;
   onOpenReplies: () => void;
-  /** Delete it (its hover actions, its menu): to Recently deleted, with a line offering Undo (message-deletes.tsx). None in a shared workspace. */
+  /** Delete it (its hover actions, its menu): to Recently deleted, with a line offering Undo (message-deletes.tsx). In a shared workspace, a co-owner's alone. */
   onDelete?: () => void;
   /** Drawn inside the replies view: no quote or count, they'd say what's already on screen. */
   inReplies?: boolean;
   /** New since the chat opened, and how it moves in (undefined: it was already here, so it just shows). */
   arrival?: Arrival;
+  /** A call with a key that starts a run of them (keys.tsx oneLine): every call in the run, which its line says. */
+  apiRun?: ApiCall[];
 };
 
 /**
@@ -1453,13 +1622,14 @@ const reactionKey = (r: NonNullable<Message["reactions"]>[number]) => `${r.by}:$
 const QUICK_EMOJI = ["🔥", "🙏", "👀", "🎉"];
 
 /** The latest message in each chat and for each watch, worked out once per state (not once per message drawn). */
-const lastsCache = new WeakMap<Message[], { byChat: Map<string, string>; byWatch: Map<string, string> }>();
+/** The newest message said in each chat (a person's or a bot's: Bops' own notes after it don't count), and each watch's newest. */
+const lastsCache = new WeakMap<Message[], { saidByChat: Map<string, string>; byWatch: Map<string, string> }>();
 function lasts(all: Message[]) {
   let v = lastsCache.get(all);
   if (!v) {
-    v = { byChat: new Map(), byWatch: new Map() };
+    v = { saidByChat: new Map(), byWatch: new Map() };
     for (const x of all) {
-      v.byChat.set(x.chatId, x.id);
+      if (x.role !== "system") v.saidByChat.set(x.chatId, x.id);
       if (x.watch) v.byWatch.set(x.watch.id, x.id);
     }
     lastsCache.set(all, v);
@@ -1469,13 +1639,13 @@ function lasts(all: Message[]) {
 
 /**
  * How one of the viewer's own words in a shared workspace stands until the owner's Bops has written it
- * (Message.memberSend, ThreadReply.memberSend): on its way, waiting for the owner's Bops to open, or not sent,
+ * (Message.memberSend, ThreadReply.memberSend): on its way, waiting for the workspace's Mac to open (REPLY_WAITS_LINE), or not sent,
  * with why and Try again (the same act, by its key: it's never done twice).
  */
 function MemberSendLine({ send, retry }: { send: NonNullable<Message["memberSend"]>; retry: (key: string) => void }) {
   return (
     <span className={`px-1 text-[11.5px] leading-4 ${send.state === "failed" ? "text-[color:var(--ht-b42318)]" : "text-[color:var(--ht-9a9a98)]"}`}>
-      {send.state === "sending" ? "Sending…" : send.state === "waiting" ? "Waiting for the owner's Bops to open." : (send.error ?? "That didn't go.")}
+      {send.state === "sending" || send.state === "cloud" ? "Sending…" : send.state === "waiting" ? REPLY_WAITS_LINE : (send.error ?? "That didn't go.")}
       {send.state === "failed" && (
         <button onClick={() => retry(send.key)} className="ml-1.5 font-medium underline-offset-2 hover:underline">
           Try again
@@ -1485,7 +1655,7 @@ function MemberSendLine({ send, retry }: { send: NonNullable<Message["memberSend
   );
 }
 
-function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onOpenThread, onShowScreen, onShowMac, replyCount, root, onReply, onOpenReplies, onDelete, inReplies, arrival }: RowProps) {
+function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onOpenThread, onShowScreen, onShowMac, replyCount, root, onReply, onOpenReplies, onDelete, inReplies, arrival, apiRun }: RowProps) {
   const computerWords = useComputerWords();
   // Decided once, as the row mounts: a poll or a new tapback draws it again but never replays it.
   // Yours carries on its pending copy's motion (a negative delay starts it partway, or past the end).
@@ -1519,8 +1689,8 @@ function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onO
     onPointerUp: () => press.current && clearTimeout(press.current),
     onPointerLeave: () => press.current && clearTimeout(press.current),
   };
-  // A shared workspace's messages are the owner's: read and copied, never reacted to or deleted here; replied to
-  // only where the viewer has Write on every bot in the chat (canAct).
+  // A shared workspace's messages are the owner's: read and copied, never reacted to here, deleted only by a co-owner
+  // (`onDelete`: none for anyone else); replied to only where the viewer has Write on every bot in the chat (canAct).
   const ro = !!state.shared;
   const writes = canAct(state, state.chats.find((x) => x.id === m.chatId)?.botIds ?? []);
   // The user's own words go out on the right. In a workspace shared with them the owner's come in on the left,
@@ -1529,7 +1699,8 @@ function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onO
   const said = saidBy(m, state);
   const outgoing = said === "you";
   // The bot's latest message can offer replies as buttons (see ASKING); tapping one sends it.
-  const newest = lasts(state.messages).byChat.get(m.chatId) === m.id;
+  // A reply's buttons stay through the notes after it (what it read, called), until someone says something.
+  const newestSaid = lasts(state.messages).saidByChat.get(m.chatId) === m.id;
   const mine = m.reactions?.find((r) => r.by === "owner");
   const setReaction = (r: { type?: Tapback; emoji?: string } | null) => {
     setPicking(false);
@@ -1597,7 +1768,7 @@ function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onO
         )}
       </button>
       {/* Delete: to Recently deleted, no question asked; its line in place offers Undo (message-deletes.tsx). */}
-      {!ro && onDelete && (
+      {onDelete && (
         <button onClick={onDelete} aria-label="Delete" title="Delete" className="flex size-6 items-center justify-center rounded-md text-[color:var(--ht-9a9a98)] hover:bg-[color:var(--hb-fef3f2)] hover:text-[color:var(--ht-b42318)]">
           <TrashIcon />
         </button>
@@ -1637,7 +1808,7 @@ function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onO
         </svg>
         Copy
       </button>
-      {!ro && onDelete && (
+      {onDelete && (
       <button
         onClick={() => {
           close();
@@ -1830,8 +2001,9 @@ function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onO
             {balloons}
             <div className={`flex flex-col gap-1 ${outgoing ? "items-end" : "items-start"}`}>
               {!!m.images?.length && <MessageImages images={m.images} align={outgoing ? "end" : "start"} />}
+              {!!m.files?.length && <MessageFiles files={m.files} align={outgoing ? "end" : "start"} />}
               {m.text && (
-                <div className={`select-text whitespace-pre-wrap rounded-[18px] px-3.5 py-2 text-[14px] leading-5 [overflow-wrap:anywhere] ${outgoing ? "bg-[color:var(--hb-0a0a0a)] text-[color:var(--bops-on-fill)]" : "bg-white text-ink shadow-[0_0_0_1px_var(--h-e2e2df)]"}`}>{m.text}</div>
+                <div className={`select-text whitespace-pre-wrap rounded-[18px] px-3.5 py-2 text-[14px] leading-5 [overflow-wrap:anywhere] ${outgoing ? "bg-[color:var(--hb-0a0a0a)] text-[color:var(--bops-on-fill)]" : "bg-white text-ink shadow-[0_0_0_1px_var(--h-e2e2df)]"}`}><AddressBreaks text={m.text} /></div>
               )}
             </div>
           </div>
@@ -1853,7 +2025,7 @@ function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onO
             via {CHANNEL_NAME[m.via]}
           </span>
         )}
-        {m.memberSend && <MemberSendLine send={m.memberSend} retry={(key) => void memberAct({ act: "chat", chatId: m.chatId, text: m.text, ...(m.replyTo ? { replyTo: m.replyTo } : {}) }, key)} />}
+        {m.memberSend && <MemberSendLine send={m.memberSend} retry={(key) => void memberAct({ act: "chat", chatId: m.chatId, text: m.text, ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.files?.length ? { files: m.files } : {}) }, key)} />}
         {replies}
         {chipList}
       </div>
@@ -1932,12 +2104,13 @@ function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onO
       )
     ) : null;
 
-  // A call a bot made with one of your keys (keys.tsx): the service, the method and the path.
+  // A call a bot made with one of your keys (keys.tsx): in plain words, with the others in its run (ApiCalls); one
+  // that failed, the service, the method, the path and why (ApiNote).
   const api = apiCallOf(m);
   if (m.role === "system")
     return (
       <div className={`flex w-full flex-col items-center gap-1.5 self-center py-0.5 ${enterClass}`}>
-        {api ? <ApiNote call={api} /> : <SystemNote text={m.text} />}
+        {api ? !quietCall(api) ? <ApiNote call={api} /> : <ApiCalls calls={apiRun ?? [api]} /> : <SystemNote text={m.text} />}
         {chipList}
       </div>
     );
@@ -1985,10 +2158,12 @@ function MessageRow({ m, state, showSender, continued, sessionById, chipIds, onO
         <ReplyDrafts message={m} state={state} />
         {/* Changes it proposed to a skill, each a card with Accept and Reject (read only in a shared workspace). */}
         <SkillProposals message={m} state={state} />
+        {/* Skills it saved as drafts, each a card that opens it in Skills to read and publish. */}
+        <SkillDrafts message={m} state={state} />
         {m.signIn && m.botId && <SignInAsk botId={m.botId} url={m.signIn.url} state={state} />}
         {replies}
         {m.needed && m.resultOf && <AnsweredLine message={m} session={sessionById(m.resultOf)} state={state} />}
-        {newest && (!ro || writes) && !!m.options?.length && (
+        {newestSaid && (!ro || writes) && !!m.options?.length && (
           <div className="flex flex-wrap gap-1.5 pt-0.5">
             {m.options.map((o) => (
               <button
@@ -2187,7 +2362,7 @@ function TextCard({ m, state, className = "" }: { m: Message; state: AppState; c
           <span className="text-[color:var(--ht-9a9a98)]">From</span>
           <span className="font-medium text-ink">{prettyPhone(t.from)}</span>
         </div>
-        <div className="select-text whitespace-pre-wrap text-[13.5px] leading-5 text-[color:var(--ht-3a3a38)] [overflow-wrap:anywhere]">{m.text}</div>
+        <div className="select-text whitespace-pre-wrap text-[13.5px] leading-5 text-[color:var(--ht-3a3a38)] [overflow-wrap:anywhere]"><AddressBreaks text={m.text} /></div>
       </div>
       {!!m.images?.length && <MessageImages images={m.images} align="start" />}
     </div>
@@ -2235,7 +2410,7 @@ function EmailCard({ m, state, className = "" }: { m: Message; state: AppState; 
         </div>
         <div className="text-[14px] font-semibold leading-5 [overflow-wrap:anywhere]">{e.subject}</div>
         {m.text && (
-          <div className={`select-text whitespace-pre-wrap text-[13.5px] leading-5 text-[color:var(--ht-3a3a38)] [overflow-wrap:anywhere] ${open ? "" : "line-clamp-4"}`}>{m.text}</div>
+          <div className={`select-text whitespace-pre-wrap text-[13.5px] leading-5 text-[color:var(--ht-3a3a38)] [overflow-wrap:anywhere] ${open ? "" : "line-clamp-4"}`}><AddressBreaks text={m.text} /></div>
         )}
         {long && (
           <button onClick={() => setOpen(!open)} className="self-start text-[12.5px] font-medium leading-4 text-[color:var(--ht-6b6b6b)] hover:text-ink">
@@ -2411,7 +2586,7 @@ function SessionChip({ session: s, state, onClick }: { session: Session; state: 
           <span className="sr-only">{agentWords.label}: </span>
         </span>
       )}
-      <span className={`truncate text-[14px] leading-[18px] ${live(s) || waiting ? "text-ink" : "text-[color:var(--ht-6b6b6b)]"}`}>{s.title}</span>
+      <span className={`truncate text-[14px] leading-[18px] ${live(s) || waiting ? "text-ink" : "text-[color:var(--ht-6b6b6b)]"}`}>{plainTitle(s.title)}</span>
       {/* Where it runs: the user's Mac (the owner's, in a shared workspace) or the cloud (deciding: nothing yet). */}
       {s.runsOn === "mac" ? (
         <span title={ownWords`On ${state.shared ? "the owner's" : "your"} Mac`} className="flex shrink-0 items-center gap-1 rounded-full bg-[color:var(--hb-f2f2f0)] px-1.5 py-px text-[11px] leading-[14px] text-[color:var(--ht-3a3a38)]">
@@ -2575,7 +2750,7 @@ export function ThreadSheet({
           <Mascot botId={b.id} color={b.color} size={32} />
           <div className="flex min-w-0 flex-1 flex-col gap-px">
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[15px] font-semibold leading-[18px]">{s.title}</span>
+              <span className="truncate text-[15px] font-semibold leading-[18px]">{plainTitle(s.title)}</span>
               {shownAgent ? <AgentChip agent={shownAgent} label={agentWords.label} title={[agentWords.label, agentWords.pays, badge?.kind === "agent" ? badge.title : ""].filter(Boolean).join(" · ")} /> : badge && <BrainBadge kind={badge.kind} title={badge.title} />}
             </div>
             {agentPays && <span className="text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">{agentPays}</span>}
@@ -3186,7 +3361,7 @@ function NeedsYouCard({
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {pinned && onOpen && (
           <button onClick={onOpen} className="max-w-[45%] shrink-0 truncate text-[12px] font-medium leading-4 text-[color:var(--ht-6b6b6b)] hover:text-ink" title="Open the thread">
-            {s.title}
+            {plainTitle(s.title)}
             {display !== undefined ? ` · screen ${screenNo(display)}` : ""}
           </button>
         )}
@@ -3285,7 +3460,7 @@ function NeedsYouCard({
       </div>
       )}
       {/* A reply or Dismiss waits only a while for the owner's Bops (then says it didn't go): never the answer line's promise. */}
-      {going && <span className="pl-1 text-[12px] leading-4 text-[color:var(--ht-9a9a98)]">{sent?.state === "sending" ? "Sending…" : REPLY_WAITS_LINE}</span>}
+      {going && <span className="pl-1 text-[12px] leading-4 text-[color:var(--ht-9a9a98)]">{sent?.state === "sending" || sent?.state === "cloud" ? "Sending…" : REPLY_WAITS_LINE}</span>}
       {shownError && (
         <span role="alert" className="pl-1 text-[12px] leading-4 text-[color:var(--ht-b42318)]">
           {shownError}
@@ -3332,7 +3507,9 @@ export const ONCE_ONLY_LINE = "This always asks: each time is a yes for that tim
 const CHANNEL_NAME: Record<string, string> = { slack: "Slack", telegram: "Telegram", discord: "Discord" };
 
 /**
- * A request for your OK, like OpenCode's permission dock: "<Bot> wants to <action>", exactly what will happen, and
+ * A request for your OK, like OpenCode's permission dock: "<Bot> wants to <action>" (a call with a key: "<Bot> wants to:
+ * <its reason>" when it gave one, over Bops' own line for the service and the kind of change, the call under Details: keys.tsx
+ * ApiAsk), exactly what will happen, and
  * Deny (with "Tell the bot what to do instead", which it's told), Always allow (Claude Code's "don't ask again": a
  * rule for the bot and this action, whoever it's for and whatever it says, which the card says under the buttons:
  * lib/permission.ts alwaysScope) and Allow once. Shown on every Bops of yours, wherever its run
@@ -3374,12 +3551,30 @@ function AppApprovalCard({ state, approval: a, className = "" }: { state: AppSta
   const shownError = going ? null : (error ?? (sent?.state === "failed" ? (sent.error ?? "That didn't go. Try again.") : null));
   const btn = "rounded-full px-3 py-1.5 text-[12.5px] font-medium leading-4 disabled:opacity-50";
   const answerer = askAnswerer(state, a);
+  // A bot asking for a key: the Logins form, answered by saving it (keys.tsx KeyAskCard).
+  if (a.kind === "key")
+    return (
+      <KeyAskCard state={state} approval={a} answerer={answerer} busy={busy} onAnswer={(reply) => void decide(reply)} className={className}>
+        {going && <span className="text-[12px] leading-4 text-[color:var(--ht-9a9a98)]">{sent?.state === "sending" || sent?.state === "cloud" ? "Sending…" : ANSWER_WAITS_LINE}</span>}
+        {shownError && (
+          <span role="alert" className="text-[12px] leading-4 text-[color:var(--ht-b42318)]">
+            {shownError}
+          </span>
+        )}
+      </KeyAskCard>
+    );
   return (
     <div className={`flex flex-col gap-2.5 rounded-2xl bg-white p-3.5 shadow-[0_0_0_1px_var(--h-0000000f),0_10px_30px_-16px_var(--h-00000059)] ${className}`}>
       <div className="flex items-start gap-2.5">
         {b && <Mascot botId={b.id} color={b.color} size={26} />}
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-[13.5px] font-semibold leading-[18px]">{`${name} wants to ${toDo(a.action)}`}</span>
+          <span className="text-[13.5px] font-semibold leading-[18px] [overflow-wrap:anywhere]">{askHeadline(name, { action: a.action, reason: a.reason && undash(a.reason) })}</span>
+          {/* Bops' own words for the call, from its service and method: never the bot's reason, which can be wrong or planted. */}
+          {api && (
+            <span data-ask-facts className={`text-[12px] leading-4 [overflow-wrap:anywhere] ${apiDeletes(api) ? "text-[color:var(--ht-b42318)]" : "text-[color:var(--ht-6b6b6b)]"}`}>
+              {apiFacts(api)}
+            </span>
+          )}
           {(s ?? r) && <span className="truncate text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">For &ldquo;{(s ?? r)!.title}&rdquo;</span>}
           {/* Asked on a member's turn or thread: whose ask it was (only the owner answers one of their logins). */}
           {a.askedFor && <span data-asked-for className="truncate text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">{a.askedFor} asked for it</span>}
@@ -3411,7 +3606,7 @@ function AppApprovalCard({ state, approval: a, className = "" }: { state: AppSta
           {answerer}
         </span>
       ) : (
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div data-ask-buttons className="flex flex-wrap items-center gap-1.5">
         {telling ? (
           <>
             <button disabled={busy} onClick={() => void decide("reject", instead)} className={`${btn} bg-[color:var(--hb-0a0a0a)] text-[color:var(--bops-on-fill)]`}>
@@ -3426,7 +3621,7 @@ function AppApprovalCard({ state, approval: a, className = "" }: { state: AppSta
             <button disabled={busy} onClick={() => void decide("reject")} className={`${btn} bg-[color:var(--hb-f2f2f0)] hover:bg-[color:var(--hb-eaeae7)]`}>
               Deny
             </button>
-            {!a.onceOnly && (
+            {!a.onceOnly && !taskWrite(a) && (
               <button disabled={busy} onClick={() => void decide("always")} title={alwaysScope(name, a)} className={`${btn} bg-[color:var(--hb-f2f2f0)] hover:bg-[color:var(--hb-eaeae7)]`}>
                 Always allow
               </button>
@@ -3450,7 +3645,7 @@ function AppApprovalCard({ state, approval: a, className = "" }: { state: AppSta
       )}
       {/* What Always allow covers: this bot and this action from now on, whoever it's for (lib/permission.ts). */}
       {!telling && answerer === "you" && <span className="text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">{a.onceOnly ? ONCE_ONLY_LINE : alwaysScope(name, a)}</span>}
-      {going && <span className="text-[12px] leading-4 text-[color:var(--ht-9a9a98)]">{sent?.state === "sending" ? "Sending…" : ANSWER_WAITS_LINE}</span>}
+      {going && <span className="text-[12px] leading-4 text-[color:var(--ht-9a9a98)]">{sent?.state === "sending" || sent?.state === "cloud" ? "Sending…" : ANSWER_WAITS_LINE}</span>}
       {shownError && (
         <span role="alert" className="text-[12px] leading-4 text-[color:var(--ht-b42318)]">
           {shownError}
@@ -3511,7 +3706,7 @@ function LeftOff({ state, session: s, onShow }: { state: AppState; session: Sess
       <span className="text-[12px] font-medium leading-4 text-[color:var(--ht-6b6b6b)]">Where it left off · screen {screenNo(s.lastDisplay)}</span>
       <button onClick={onShow} title={taken ? `${taken} is using screen ${screenNo(s.lastDisplay)} now` : "Show its screen"} className="overflow-hidden rounded-xl shadow-[0_0_0_1px_var(--h-e6e6e3)] hover:shadow-[0_0_0_1px_var(--h-c9c9c6)]">
         {/* eslint-disable-next-line @next/next/no-img-element -- a local frame from this Mac, not a remote image */}
-        <img src={`/api/frames?session=${s.id}&t=${s.lastFrameAt}`} alt={`The screen as ${s.title} left it`} className="block w-full" />
+        <img src={`/api/frames?session=${s.id}&t=${s.lastFrameAt}`} alt={`The screen as ${plainTitle(s.title)} left it`} className="block w-full" />
       </button>
       <span className="truncate text-[12px] leading-4 text-[color:var(--ht-9a9a98)]">
         {s.lastPage ? (s.lastPage.title ?? s.lastPage.url) : ""}

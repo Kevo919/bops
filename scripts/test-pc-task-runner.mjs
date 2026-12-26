@@ -11,15 +11,16 @@
 //        (--conditions=react-server is needed: the server modules import "server-only")
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { standInProgram } from "./stand-in-program.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const tmp = mkdtempSync(join(tmpdir(), "bops-pc-runner-"));
+const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "bops-pc-runner-"))); // (Windows can give a short form: RUNNER~1.)
 const home = join(tmp, "home");
 const bin = join(tmp, "bin");
 mkdirSync(home, { recursive: true });
@@ -39,9 +40,12 @@ Object.assign(process.env, PLANTED, { HOME: home, USERPROFILE: home, PATH: `${bi
 delete process.env.OPENAI_EXECUTOR_API_KEY;
 
 // The fake Claude Code: logs its args, cwd and environment to $HOME/fake-claude.json, then answers by the prompt's MODE.
-const fake = join(bin, process.platform === "win32" ? "claude.exe" : "claude");
+const windows = process.platform === "win32";
+const program = (name) => join(bin, windows ? `${name}.exe` : name);
+const fake = program("claude");
+const fakeScript = windows ? join(bin, "claude.cjs") : fake;
 writeFileSync(
-  fake,
+  fakeScript,
   `#!${process.execPath}
 const fs = require("node:fs"), path = require("node:path");
 if (process.argv[2] === "--help") {
@@ -94,7 +98,15 @@ process.stdin.on("end", () => {
 });
 `,
 );
-chmodSync(fake, 0o755);
+if (windows) standInProgram(bin, "claude", fakeScript);
+else chmodSync(fake, 0o755);
+/** Another copy of it, under its own name. */
+const fakeCopy = (name) => {
+  const to = program(name);
+  copyFileSync(fake, to);
+  if (!windows) chmodSync(to, 0o755);
+  return to;
+};
 
 // Server modules load as they are, with only what reaches outside this test stubbed.
 const fakeState = { shared: false, sessions: new Map() };
@@ -267,23 +279,17 @@ await test("argument and permission flags: exact argv, no setting files, only Bo
 
 await test("an older Claude Code without those flags isn't run", async () => {
   assert.equal(runner.claudeSupportsTasks(fake, { ...runtime.env }), true);
-  const old = join(bin, "old-claude");
-  writeFileSync(old, readFileSync(fake, "utf8"));
-  chmodSync(old, 0o755);
+  const old = fakeCopy("old-claude");
   assert.equal(runner.claudeSupportsTasks(old, { ...runtime.env, FAKE_OLD_CLAUDE: "1" }), false);
   assert.equal(runner.claudeSupportsTasks(join(bin, "none"), runtime.env), false);
   assert.match(runner.PC_WORDS.update, /Update it \(run claude update\)/);
   // Flags that merely contain the needed names prove nothing: each must be its own word in the help.
-  const lookalike = join(bin, "lookalike-claude");
-  writeFileSync(lookalike, readFileSync(fake, "utf8"));
-  chmodSync(lookalike, 0o755);
+  const lookalike = fakeCopy("lookalike-claude");
   assert.equal(runner.claudeSupportsTasks(lookalike, { ...runtime.env, FAKE_PREFIX_CLAUDE: "1" }), false, "a lookalike flag name isn't the flag");
 });
 
 await test("a Claude Code older than the version its flags were checked against isn't run", async () => {
-  const oldv = join(bin, "oldv-claude");
-  writeFileSync(oldv, readFileSync(fake, "utf8"));
-  chmodSync(oldv, 0o755);
+  const oldv = fakeCopy("oldv-claude");
   assert.equal(runner.claudeSupportsTasks(oldv, { ...runtime.env, FAKE_OLD_VERSION: "1" }), false, "2.0.1 is under the 2.1.318 floor");
 });
 
@@ -541,7 +547,12 @@ await test("no key reaches Claude Code, its events, a log or the state", () => {
   const seen = JSON.parse(readFileSync(join(home, "fake-claude.json"), "utf8"));
   const envText = JSON.stringify(seen.env);
   for (const v of [EXEC_KEY, ...Object.values(PLANTED)]) assert.ok(!envText.includes(v), "no planted secret in Claude Code's environment");
-  for (const k of Object.keys(seen.env)) assert.doesNotMatch(k, /^(OPENAI|ANTHROPIC|BOPS|CLAUDE_CODE)_/, `${k} isn't passed`);
+  // On Windows the turn starts behind Bops' launcher, whose own two settings reach it too: a file's address and a wait.
+  const launcher = process.platform === "win32" ? { BOPS_JOB_GO: /[\\/][^\\/]+$/, BOPS_JOB_WAIT_MS: /^\d+$/ } : {};
+  for (const [k, v] of Object.entries(seen.env)) {
+    if (launcher[k]) assert.match(v, launcher[k], `${k} holds only what the launcher needs`);
+    else assert.doesNotMatch(k, /^(OPENAI|ANTHROPIC|BOPS|CLAUDE_CODE)_/, `${k} isn't passed`);
+  }
   assert.equal(seen.env.HOME, home, "its own sign in, found from the user's home");
   const evText = JSON.stringify(events);
   assert.ok(!evText.includes(EXEC_KEY), "a key Claude Code happened to say is hidden");
@@ -647,6 +658,13 @@ await test("approve tool: asks the owner through Bops for a PC task's click; nev
   assert.equal(asked.length, n + 1);
   assert.equal(runner.insideWorkspace(workspace, "."), true);
   assert.equal(runner.insideWorkspace(join(tmp, "missing"), "x"), false, "anything that can't be checked is outside");
+  // A share or device path on Windows is told from its words, before the disk is touched.
+  const ws = "C:\\Users\\kay\\.bops\\workspace\\t1";
+  for (const off of ["\\\\host\\share\\x.txt", "//host/share/x.txt", "\\\\?\\C:\\x.txt", "/\\host\\share\\x"]) assert.equal(runner.offThisPc(ws, off, "win32"), true, off);
+  for (const on of [".", "notes.txt", "a\\b.txt", "C:\\Windows\\x.txt", "..\\x.txt"]) assert.equal(runner.offThisPc(ws, on, "win32"), false, on);
+  assert.equal(runner.offThisPc("\\\\nas\\me\\t1", "notes.txt", "win32"), false, "a workspace on a share keeps its own files");
+  assert.equal(runner.offThisPc("\\\\nas\\me\\t1", "\\\\nas\\me\\t10\\x", "win32"), true, "but not a neighbour's");
+  assert.equal(runner.offThisPc("/tmp/t1", "//host/share", "linux"), false);
 
   // No answer in time: a no, and said in the thread.
   globalThis.__late = true;

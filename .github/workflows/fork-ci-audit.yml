@@ -1,0 +1,86 @@
+# Every scripts/test-*.mjs that Fork CI doesn't name (scripts/run-other-suites.mjs), daily, on demand, on the working branch
+# and where the next version is put together, so failures can't hide. A suite that's green here moves into fork-ci.yml.
+name: Fork CI audit
+on:
+  push:
+    branches: ["windows-port", "claude/next"]
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch: {}
+
+# The suites only read the code: no write permission, no secrets.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    if: github.repository != 'OrgoAI/bops'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: bops_app
+          POSTGRES_PASSWORD: bops-local
+          POSTGRES_DB: orgo_edge
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U bops_app"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      # The two-person stack builds its own throwaway Postgres cluster: the runners have no postgres tools.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql
+
+      # Some suites look at the screens in a real browser.
+      - run: npx playwright install --with-deps chromium
+      # The recorded browser tab's video is put together with it (test-browser-tab-e2e.mjs).
+      - run: sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # The UI suites run `next start` against a production build; build it here so they all see the same one.
+      - run: npx next build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+      # Every suite Fork CI doesn't name, new ones too: each runs to its end and its result is printed.
+      - name: Every other suite, part ${{ matrix.part }} of 4
+        run: node scripts/run-other-suites.mjs --shard=${{ matrix.part }}/4
+        env:
+          SKIP_ELECTRON: "1"
+
+  # The one suite that needs Electron itself: an app a bot made can't get anything out of its frame.
+  app-frames:
+    if: github.repository != 'OrgoAI/bops'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+      # Chromium's own sandbox needs user namespaces, which this runner's Ubuntu holds back.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: DEBUG=1 xvfb-run -a node scripts/test-app-frames.mjs

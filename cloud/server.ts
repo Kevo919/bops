@@ -20,8 +20,12 @@ import * as notices from "./notices.ts";
 import * as ops from "./ops.ts";
 import * as pages from "./pages.ts";
 import * as plans from "./plans.ts";
+import * as previewPasswords from "./preview-passwords.ts";
+import * as appsView from "./apps-view.ts";
+import * as appLease from "./app-lease.ts";
 import * as proxy from "./proxy.ts";
 import * as reconcile from "./reconcile.ts";
+import * as releases from "./runner-release.ts";
 import * as guard from "./turn-guard.ts";
 import * as session from "./session.ts";
 import * as slack from "./slack.ts";
@@ -35,7 +39,7 @@ import * as verify from "./verify.ts";
 /**
  * Bops Cloud. One process serves every user: each module owns its routes (session.ts, proxy.ts,
  * verify.ts, lines.ts, handles.ts, plans.ts, ops.ts, tunnel.ts, hooks.ts, slack.ts, state.ts, pages.ts,
- * usage.ts, agent.ts, live.ts, members.ts, turns.ts, delete-user.ts, browser.ts) and this file only puts them together. See README.md.
+ * usage.ts, agent.ts, live.ts, members.ts, turns.ts, delete-user.ts, browser.ts, preview-passwords.ts, apps-view.ts, app-lease.ts) and this file only puts them together. See README.md.
  */
 
 const health: Route = {
@@ -75,6 +79,9 @@ export const routes = (): Route[] => [
   ...turns.routes,
   ...deleteUser.routes,
   ...browser.routes,
+  ...previewPasswords.routes,
+  ...appsView.routes,
+  ...appLease.routes,
 ];
 export const upgrades = (): Upgrade[] => [...tunnel.upgrades, ...proxy.upgrades, ...browser.upgrades];
 
@@ -100,8 +107,8 @@ async function appCheck(req: IncomingMessage, user: CloudUser, path: string) {
     return requireIphoneVersion(version);
   }
   // The Mac's only: a computer's runner is a Bops the Mac set up, and saying it would stand in for the Mac (turns.ts,
-  // whether the owner's Bops keeps to chat through Bops Cloud).
-  if (!user.computer) noteAppVersion(user.id, version);
+  // whether the owner's Bops keeps to chat through Bops Cloud), and for the state that Mac may be given.
+  if (!user.computer) noteAppVersion(user.id, version, state.stateLevelOf(req));
   requireAppVersion(path, version);
   if (!user.computer) await requireUsageAppVersion(user.id, path, version);
   if (!user.computer && path.startsWith("/proxy/") && (await state.behindState(req, user.id))) throw state.behindRefusal(path);
@@ -247,6 +254,8 @@ async function main() {
   // Billable use that couldn't be written yet is written from the spool, now and every minute (usage-queue.ts).
   if (!config.usageSpool()) console.warn("[cloud] no usage spool (BOPS_USAGE_SPOOL or STATE_DIRECTORY): use that can't be written is kept in memory only");
   const stopUsageReplays = startUsageReplays();
+  // The signed runner releases (runner-release.ts): read every 10 minutes, and a new one tells every runner listening.
+  const stopReleases = releases.startReleases(turns.nudgeUpdates);
   const server = makeServer();
   server.listen(config.port(), "127.0.0.1", () => console.log(`[cloud] listening on 127.0.0.1:${config.port()}`));
   const stop = () => {
@@ -257,6 +266,7 @@ async function main() {
     stopStateSweeps();
     stopAppPolicy();
     stopTurns();
+    stopReleases();
     tunnel.closeAll();
     // Every runner listening for turns reconnects to the next start, and is given what it's owed again (turns.ts).
     turns.closeRunners();

@@ -1,3 +1,4 @@
+
 // Tests for Settings as a page in the main area, and for asking in place instead of over the app:
 // - every place in Settings' nav (Account, Workspace with Team and the Org chart, Orgo team only) draws in the page's own
 //   content area, the nav staying put, and nothing opens a sheet, a dialog or an overlay over the page;
@@ -12,7 +13,7 @@
 // compiled with the TypeScript in node_modules as they load. The people and places are made up.
 // Usage: node scripts/test-settings-page-ui.mjs   (not with --conditions=react-server: these are client components)
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -56,7 +57,7 @@ globalThis.addEventListener = () => {};
 globalThis.removeEventListener = () => {};
 globalThis.document = doc;
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-globalThis.matchMedia = () => ({ matches: false });
+globalThis.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test", clipboard: { writeText: async () => {} } } });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.EventSource = class {
@@ -198,7 +199,7 @@ await test("every place in the nav draws in the page's own content area, the nav
   const m = await mount(settings({ onPane: (p) => picked.push(p) }));
   try {
     const all = nav(m.box);
-    assert.deepEqual(all, ["profile", "plan", "usage", "reach", "subscriptions", "ai", "privacy", "look", "mac", "general", "team", "chart", "bots", "logins", "email", "repos", "apps", "domains"], "Orgo's own team sees every place");
+    assert.deepEqual(all, ["profile", "plan", "usage", "reach", "subscriptions", "ai", "privacy", "look", "mac", "services", "general", "team", "chart", "bots", "logins", "email", "repos", "apps", "domains"], "Orgo's own team sees every place");
     assert.deepEqual(overlays(), [], "the page itself is no sheet");
     assert.equal(/\bfixed\b/.test(m.box.querySelector("[data-settings]").getAttribute("class")), false, "a page, not a layer over the window");
     for (const id of all) {
@@ -210,6 +211,12 @@ await test("every place in the nav draws in the page's own content area, the nav
       assert.deepEqual(overlays(), [], `${id}: no sheet, dialog or scrim opened`);
     }
     assert.deepEqual(picked, all, "the app hears each place");
+    // A title stands alone: no line under it saying what the page is for.
+    const restated = /Who your bots work for|What you pay for Bops|What your bots used, in every|Your numbers and emails: how|Your own AI plans and agent|What Bops keeps, for how long|Permissions here, where your bots|Each has a settings page|How people reach/;
+    for (const id of all) {
+      await click(m.box.querySelector(`[data-settings-nav="${id}"]`));
+      assert.ok(!restated.test(m.box.querySelector("main[data-settings-pane]").textContent), `${id}: no line restating its title`);
+    }
     // Team, the Org chart and Your Apps are drawn in the pane, not elsewhere.
     for (const [id, mark] of [["team", "[data-team]"], ["chart", "[data-team-chart]"]]) {
       await click(m.box.querySelector(`[data-settings-nav="${id}"]`));
@@ -226,6 +233,35 @@ await test("every place in the nav draws in the page's own content area, the nav
     await m.done();
   }
 });
+
+await test("a bot's menu: Phone and email opens its profile at its number and email, not a placeholder", async () => {
+  const got = [];
+  const actions = { onChat: noop, onCall: noop, onComputer: noop, onProfile: (...a) => got.push(["profile", ...a]), onNewTask: noop };
+  const m = await mount(h(BotMenu, { state: stateOf(), bot: SALES, x: 10, y: 10, onClose: noop, actions }));
+  try {
+    await click([...m.box.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.startsWith("Phone and email")));
+    assert.deepEqual(got, [["profile", "sales", "details"]]);
+  } finally {
+    await m.done();
+  }
+});
+
+
+await test("no small all-capitals, letter-spaced labels in the app's screens: labels are plain words", () => {
+  const dir = fileURLToPath(new URL("../components/app/", import.meta.url));
+  // Kept on purpose: a one-letter tile (a workspace's initial), a calendar's day and month, a tiny "App" tag on a message.
+  const kept = [/\{wsName\[0\]|\{w\.name\[0\]/, /DOW\[x\.dow\]|Now \{clockOf|month: "short"/, />App<\/span>/];
+  const found = [];
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".tsx")))
+    readFileSync(dir + f, "utf8")
+      .split("\n")
+      .forEach((line, i) => {
+        if (/\buppercase\b/.test(line) && /tracking-\[/.test(line) && !kept.some((k) => k.test(line))) found.push(`${f}:${i + 1}`);
+        if (/toUpperCase\(\)\}<\/span>|>[A-Z]{2,}( [A-Z]{2,})+ \{/.test(line)) found.push(`${f}:${i + 1} (capitals in the text)`);
+      });
+  assert.deepEqual(found, []);
+});
+
 
 await test("Back leaves the page; each asking goes to its place again, even one it was at", async () => {
   let closed = 0;
@@ -259,11 +295,12 @@ await test("the app: the page beside the sidebar, which stays to go anywhere; Es
   const app = readFileSync(`${rootPath}/components/app/bops-app.tsx`, "utf8");
   // Past the sidebar only, sliding with it; what's under it kept but out of reach.
   assert.match(app, /const sidebarWidth = sidebarOpen \? 340 : 72;/);
-  assert.match(app, /\{settings && \([\s\S]{0,200}absolute inset-y-0 right-0 z-30 flex bg-white \$\{PAGE_SLIDE\}`\} style=\{\{ left: sidebarWidth \}\}/, "Settings past the sidebar");
-  assert.match(app, /\{pageBot && botPage && \(\s*<div className=\{`absolute inset-y-0 right-0 z-30 bg-white \$\{PAGE_SLIDE\}`\} style=\{\{ left: sidebarWidth \}\}/, "a bot's settings page too");
+  assert.match(app, /\{settings && \([\s\S]{0,200}absolute inset-y-0 right-0 z-30 flex bg-white \$\{PAGE_SLIDE\}`\} style=\{\{ left: narrow \? 0 : sidebarWidth \}\}/, "Settings past the sidebar");
+  assert.match(app, /\{pageBot && botPage && \(\s*<div className=\{`absolute inset-y-0 right-0 z-30 bg-white \$\{PAGE_SLIDE\}`\} style=\{\{ left: narrow \? 0 : sidebarWidth \}\}/, "a bot's settings page too");
   assert.match(app, /<div className="contents" inert=\{covered\}>/, "the chat and the panel under it, out of reach");
-  assert.match(app, /className=\{`grid min-h-0 flex-1 \$\{columns\} \$\{SLIDE\}`\}>/, "the grid itself (and the sidebar in it) never inert");
-  assert.match(app, /bare=\{!!pageBot \|\| !!settings\}/, "the title bar's tabs give way to the page");
+  // The grid div grew a narrow form (minmax(0,1fr), NARROW_COLUMNS, no slide); the wide one keeps it.
+    assert.match(app, /className=\{narrow \? "grid min-h-0 flex-1" : `grid min-h-0 flex-1 \$\{slide\}`\} style=\{narrow \? NARROW_COLUMNS : columns\}/, "the grid itself (and the sidebar in it) never inert");
+  assert.match(app, /bare=\{!!pageBot \|\| !!settings \|\| widgetPageOn\}/, "the title bar's tabs give way to the page");
   // The sidebar goes anywhere from the page: the page gives way, unless a domain is being bought.
   assert.match(app, /onOpenChat=\{leavePages\(openChat\)\}/);
   assert.match(app, /onOpenMemory=\{leavePages\(openMemory\)\}/);
@@ -272,7 +309,7 @@ await test("the app: the page beside the sidebar, which stays to go anywhere; Es
   assert.match(app, /onTeam=\{\(\) => openSettings\("team"\)\}/, "Team, from your initials");
   assert.match(app, /onTeamChart=\{\(\) => openSettings\("chart"\)\}/);
   assert.match(app, /onAccount=\{\(\) => openSettings\("plan"\)\}/, "Plan and usage: Plan and credit");
-  assert.match(app, /onSetup=\{\(\) => openSettings\("mac"\)\}/, "Permissions on this Mac: This Mac");
+  assert.match(app, /onSetup=\{\(\) => openSettings\("mac"\)\}/, "Permissions on this computer: This Mac");
   assert.match(app, /onOpenChart=\{\(botId\) => openSettings\("chart", \{ chartBot: botId \}\)\}/, "a bot's Open chart");
   assert.match(app, /const openVault = \(keysFor\?: string\) => setSettings\(\{ at: "logins"/, "the footer's Logins and every Manage in Logins");
   assert.doesNotMatch(app, /<Members\s[^>]*onClose|<Account\b|<Setup\b|setMembers|setChart\(|setAccount\(/, "no People, Account, Setup or chart sheets");
@@ -293,7 +330,7 @@ await test("your initials' menu: Team first with its count, which is on the init
     assert.match(avatar.getAttribute("aria-label"), /team, account and settings, 1 with access$/);
     await click(avatar);
     const items = [...m.box.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent.trim());
-    assert.deepEqual(items.slice(0, 4), ["Team1", "Settings", "Plan and usage", "Permissions on this Mac"]);
+    assert.deepEqual(items.slice(0, 4), ["Team1", "Settings", "Plan and usage", "Permissions on this computer"]);
     assert.ok(items.includes("Restart Bops") && items.includes("Sign out"));
     assert.equal(m.box.querySelector('[role="menu"]').getAttribute("class").includes("absolute"), true, "anchored to the initials, a menu, not a sheet");
     await click(m.box.querySelector("[data-menu-team]"));
@@ -332,7 +369,8 @@ await test("a bot's menu asks Delete in place, says what goes and stays, and Esc
     assert.ok(ask, "in the menu, where Delete was");
     assert.equal(!!buttonOf(m.box, "Delete Sales…"), false, "the button turned into the question");
     assert.match(ask.textContent, /Delete Sales\?This can't be undone\./);
-    assert.match(ask.textContent, /GOES WITH SALES[\s\S]*STAYS/);
+    assert.match(ask.textContent, /Goes with Sales[\s\S]*Stays/);
+    assert.ok(![...ask.querySelectorAll("span")].some((x) => /\b(font-mono|uppercase)\b/.test(x.getAttribute("class") ?? "")), "plain words, in the app's own type");
     assert.equal(!!doc.querySelector('[role="alertdialog"]'), false, "no dialog");
     await key(doc, "Escape");
     assert.equal(!!m.box.querySelector("[data-ask-in-place]"), false, "Esc is Cancel");
@@ -374,7 +412,10 @@ await test("no modal is left in components/app but the ones kept on purpose; no 
   ];
   for (const f of files) {
     const src = readFileSync(`${dir}/${f}`, "utf8");
-    assert.doesNotMatch(src, /aria-modal="true"|role="alertdialog"/, `${f}: a modal`);
+  // What's banned is MODALITY, not the dialog role: setup.tsx uses labeled inline alertdialogs
+    // (Sign out / Disconnect - rounded, in-flow) on purpose; without aria-modal and without the scrim
+    // below, role=alertdialog stays an inline dialog, not a modal.
+    assert.doesNotMatch(src, /aria-modal="true"/, `${f}: a modal`);
     assert.doesNotMatch(src, /fixed inset-0[^"]*bg-(black|white)\//, `${f}: a scrim over the window`);
     assert.doesNotMatch(src, /window\.(alert|confirm|prompt)\(/, `${f}: a browser dialog`);
   }

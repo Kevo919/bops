@@ -18,6 +18,8 @@ let count = 0;
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "next/server") specifier = "next/server.js";
+    // The guard proxy.ts asks reads the same settings as it loads: a fresh one for each fresh proxy.
+    if (specifier === "./lib/api-guard") specifier = `./lib/api-guard.ts${new URL(context.parentURL).search}`;
     if (specifier.startsWith("@/")) specifier = pathToFileURL(join(root, specifier.slice(2))).href;
     try { return next(specifier, context); }
     catch (error) {
@@ -86,7 +88,7 @@ try {
       Object.assign(process.env, env);
       // These proxy settings are captured at module load: fresh module for every scenario.
       const { proxy, config } = await import(`${pathToFileURL(join(root, "proxy.ts")).href}?case=${++generation}`);
-      assert.equal(config.matcher, "/api/:path*");
+      assert.equal(config.matcher, "/api/((?!bots/files$).*)", "every call but a file's bytes, which its own route guards (lib/api-guard.ts)");
       const responses = ["/api/state", "/api/llms"].map(path => proxy(new NextRequest(`http://${host}${path}`, { headers: { host, ...headers } })));
       assert.deepEqual(responses.map(r => r.status), [expected, expected]);
       for (const response of responses) assert.equal(response.headers.get("x-middleware-next"), expected === 200 ? "1" : null);

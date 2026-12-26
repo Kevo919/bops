@@ -4,10 +4,10 @@ import { useOwnComputerWords } from "./computer-words";
 
 import { useEffect, useRef, useState } from "react";
 import { agentLabel, defaultAgent, isCli, paysLabel } from "@/lib/agents";
-import { appsStayLine, botChatId, brainRuns, live, MAIN_WORKSPACE, MAX_PERSONA_CHARS, settingsOf, sharesComputer, workBot, workspaceOf, type AgentKind, type AppState, type Bot, type BotSettings, type Session } from "@/lib/types";
+import { appsStayLine, botChatId, brainRuns, keptPersona, live, MAIN_WORKSPACE, MAX_PERSONA_CHARS, settingsOf, sharesComputer, workBot, workspaceOf, type AgentKind, type AppState, type Bot, type BotSettings, type Session } from "@/lib/types";
 import { mainOwnShort, ownComputerShort, ownIsBops } from "@/lib/orgo-plans";
 import { emailShort, numberShort, upgradeLabel, type PlanRoomShort } from "@/lib/plan-includes";
-import type { BopsTier } from "@/cloud/protocol";
+import { PERSONA_CHANGED, type BopsTier } from "@/cloud/protocol";
 import { BotMemory } from "./bot-memory";
 import { BotSkills } from "./bot-skills";
 import { chartLine, ChartIcon } from "./team-chart";
@@ -16,6 +16,7 @@ import { AppRoutinesButton, BotRoutines, hasTemplates, routineCount, routinesFro
 import { BotKeys } from "./keys";
 import { AgentChip, AgentMark } from "./agent-marks";
 import { BotAiSection } from "./bot-ai";
+import { inCloud, MAC_OFF_HINT } from "./chat-switch";
 import { ComputerSummary } from "./computer";
 import { Mascot } from "./mascot";
 import { PlanNote, usePlan } from "./plan-note";
@@ -25,15 +26,16 @@ import { botWash, CloseButton, post } from "./ui";
 import { accountTitle, AppLogo, botApps } from "./apps";
 import { WhereToFind } from "./channels";
 import { undash } from "./side-group";
-import { numberPausedUntil, readOnly, you, your, Your, yourMac } from "@/lib/shared";
+import { mayChange, numberPausedUntil, readOnly, REPLY_WAITS_LINE, you, your, Your, yourMac, type SharedOpen } from "@/lib/shared";
+import { memberAct } from "./shared-act";
 import { BOOK_A_CALL } from "@/lib/links";
 import { numberSentence, workspaceNumber, WHOSE_WORDS, type BotNumber } from "@/lib/bot-number";
 import { aiKinds, aiLine, SETTINGS_WORDS, teamLine, type SettingsSection } from "@/lib/bot-settings";
 import { onCount } from "@/lib/sequences";
 
 /** The parts of a bot's profile. Its computer has a tab of its own (see panel-tabs.tsx). */
-export type Section = "details" | "skills" | "routines" | "memory" | "phone";
-const SECTIONS: Section[] = ["details", "skills", "routines", "memory", "phone"];
+export type Section = "details" | "skills" | "routines" | "memory";
+const SECTIONS: Section[] = ["details", "skills", "routines", "memory"];
 
 export function BotPanel({
   state,
@@ -105,7 +107,6 @@ export function BotPanel({
           }`}
         >
           {t}
-          {t === "phone" && <span className="ml-1 align-[1px] text-[10px] font-semibold uppercase tracking-[0.04em] text-[color:var(--ht-9a9a98)]">soon</span>}
         </button>
       ))}
     </div>
@@ -153,13 +154,12 @@ export function BotPanel({
         <BotRoutines state={state} bot={b} app={app} onApp={(a) => setOnly({ bot: b.id, app: a })} onOpenAutopilot={onOpenAutopilot} onAsk={onAsk} />
       )}
       {tab === "memory" && <BotMemory state={state} bot={b} onOpenThread={onOpenThread} />}
-      {tab === "phone" && <Phone state={state} bot={b} />}
     </section>
   );
 }
 
 /** Each panel tab's section on the full page: Details opens it at the top. */
-const PANEL_TO_PAGE: Record<Section, SettingsSection | undefined> = { details: undefined, skills: "skills", routines: "routines", memory: "memory", phone: "phone" };
+const PANEL_TO_PAGE: Record<Section, SettingsSection | undefined> = { details: undefined, skills: "skills", routines: "routines", memory: "memory" };
 
 /** The panel's way to its full settings page: the X's size and look, arrows out, with its tip. */
 function ExpandButton({ onClick }: { onClick: () => void }) {
@@ -254,7 +254,7 @@ function Details({
       {expand}
       {close}
       <div className={`flex size-[104px] items-center justify-center rounded-full ${glass} shadow-[inset_0_0_0_2px_var(--h-ffffff),0_14px_30px_-12px_var(--h-2832002e),0_0_0_1px_var(--h-0000000f)]`}>
-        <Mascot botId={b.id} color={b.color} size={70} />
+        <Mascot botId={b.id} color={b.color} size={70} live life />
       </div>
       <div className="flex flex-col items-center gap-0.5">
         <div className="text-[26px] font-bold leading-[30px] tracking-[-0.02em]">{b.name}</div>
@@ -319,15 +319,17 @@ function Details({
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="text-[13px] font-semibold leading-4">Works on</span>
           <span className="text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">
-            {(b.runsOn ?? "auto") === "auto" ? `Its cloud computer, or ${ownWords(yourMac(state))} when a task needs it` : b.runsOn === "mac" ? ownWords(`${Your(state)} Mac, always`) : "Its cloud computer, always"}
+            {inCloud(state, b) ? MAC_OFF_HINT : (b.runsOn ?? "auto") === "auto" ? `Its cloud computer, or ${ownWords(yourMac(state))} when a task needs it` : b.runsOn === "mac" ? ownWords(`${Your(state)} Mac, always`) : "Its cloud computer, always"}
           </span>
         </div>
         <div className="flex shrink-0 gap-0.5 rounded-full bg-[color:var(--bops-tint)]/[0.05] p-[3px]">
           {([["auto", "Auto"], ["cloud", "Cloud"], ["mac", ownWords(`${Your(state)} Mac`)]] as const).map(([v, label]) => (
             <button
               key={v}
+              // A workspace that runs everything in the cloud: its bots work on their own computers, so "Your Mac" isn't taken.
+              disabled={v === "mac" && (b.runsOn ?? "auto") !== "mac" && inCloud(state, b)}
               onClick={() => void post("/api/bots", { botId: b.id, runsOn: v }, "PATCH")}
-              className={`rounded-full px-2.5 py-1 text-[12px] leading-4 ${(b.runsOn ?? "auto") === v ? "bg-white text-ink shadow-[0_0_0_1px_var(--h-0000000f)]" : "text-[color:var(--ht-6b6b6b)] hover:text-ink"}`}
+              className={`rounded-full px-2.5 py-1 text-[12px] leading-4 disabled:opacity-60 ${(b.runsOn ?? "auto") === v ? "bg-white text-ink shadow-[0_0_0_1px_var(--h-0000000f)]" : "text-[color:var(--ht-6b6b6b)] hover:text-ink"}`}
             >
               {label}
             </button>
@@ -377,8 +379,8 @@ function Details({
         </div>
       )}
 
-      {/* Keyed by bot: another bot's profile in this tab starts from that bot's own words. */}
-      <HowIWork key={b.id} bot={b} className={glass} />
+      {/* Keyed by bot: another bot's profile in this tab starts from that bot's own words. A Member is never sent them. */}
+      {(!state.shared || state.shared.role === "admin" || mayChange(state, "bots")) && <HowIWork key={b.id} bot={b} className={glass} shared={state.shared} />}
 
       {/* Never in a workspace shared with the user: it changes the owner's bot, and the viewer's own host and plan aren't the owner's. */}
       {(!b.isMain || sharesComputer(b)) && state.host !== "mac" && !readOnly(state) && <ComputerChoice state={state} bot={b} className={glass} onUpgrade={onUpgrade} />}
@@ -980,28 +982,71 @@ export function Field({ label, value, empty }: { label: string; value?: string; 
 /**
  * "How I work": what the user wants this bot to keep in mind as it works (Bot.persona), in their own
  * words. It gets it in its chat, tasks and calls as their preferences, under Bops' own rules. Saving it
- * empty clears it. Esc with unsaved words puts back what's saved.
+ * empty clears it. Esc with unsaved words puts back what's saved. Save names the words the edit began from (`base`):
+ * saved by someone else meanwhile, it's refused and the box shows theirs. Words saved elsewhere show while the box is
+ * unedited. In a workspace shared with the user as an Admin, Save goes to the owner's Bops (the "persona" act,
+ * shared-act.ts memberAct): Saved once the owner's copy has it (SharedOpen.personaActs), else why it didn't go.
  */
-export function HowIWork({ bot: b, className }: { bot: Bot; className: string }) {
-  const [text, setText] = useState(b.persona ?? "");
+export function HowIWork({ bot: b, className, shared }: { bot: Bot; className: string; shared?: SharedOpen }) {
+  const stored = b.persona ?? "";
+  const [base, setBase] = useState(stored);
+  const [text, setText] = useState(stored);
+  // The saved words as last seen, and `stale`: refused as changed by someone else, so the box takes the latest.
+  const [seen, setSeen] = useState(stored);
+  const [stale, setStale] = useState(false);
+  if (stale || stored !== seen) {
+    // Saved elsewhere, or this box's save landing: shown while the box holds what its edit began from.
+    if (stale || text === base || text.trim() === stored) {
+      setBase(stored);
+      setText(stored);
+    }
+    setStale(false);
+    setSeen(stored);
+  }
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const changed = text.trim() !== (b.persona ?? "");
+  const [sent, setSent] = useState<{ key: string; words: string } | null>(null);
+  const pending = sent ? shared?.personaActs?.find((p) => p.key === sent.key) : undefined;
+  // (A save that lands moves `base` to what it saved, words typed meanwhile kept.)
+  if (sent && !pending && stored === sent.words) {
+    setSent(null);
+    setBase(stored);
+    setSaved(true);
+  } else if (sent && pending?.state === "failed") {
+    setSent(null);
+    setError(pending.error ?? "That didn't save. Try again.");
+    // Someone else's words now: shown in place of these.
+    if (pending.error === PERSONA_CHANGED) setStale(true);
+  }
+  useEffect(() => {
+    if (!saved) return;
+    const t = setTimeout(() => setSaved(false), 1500);
+    return () => clearTimeout(t);
+  }, [saved]);
+  const changed = text.trim() !== stored;
   const left = MAX_PERSONA_CHARS - text.length;
   const save = async () => {
-    if (!changed || busy) return;
+    if (!changed || busy || sent) return;
     setBusy(true);
     setError(null);
     // What was sent: words typed while it saves stay (only the sent text is tidied).
-    const sent = text;
+    const words = text;
     try {
-      const res = await post("/api/bots", { botId: b.id, persona: sent }, "PATCH");
+      if (shared?.role === "admin") {
+        const key = crypto.randomUUID().replace(/-/g, "");
+        const r = await memberAct({ act: "persona", botId: b.id, text: words.trim(), was: base }, key);
+        if (r.ok) return setSent({ key, words: keptPersona(words) ?? "" });
+        if (r.error === PERSONA_CHANGED) setStale(true);
+        return setError(undash(r.error ?? "That didn't save. Try again."));
+      }
+      const res = await post("/api/bots", { botId: b.id, persona: words, was: base }, "PATCH");
       const r = (await res.json().catch(() => ({}))) as { error?: string };
+      if (r.error === PERSONA_CHANGED) setStale(true);
       if (!res.ok || r.error) return setError(r.error ? undash(r.error) : "That didn't save. Try again.");
-      setText((now) => (now === sent ? sent.trim() : now));
+      setBase(keptPersona(words) ?? "");
+      setText((now) => (now === words ? words.trim() : now));
       setSaved(true);
-      setTimeout(() => setSaved(false), 1500);
     } catch {
       setError("Couldn't reach Bops. Try again.");
     } finally {
@@ -1027,7 +1072,7 @@ export function HowIWork({ bot: b, className }: { bot: Bot; className: string })
           } else if (e.key === "Escape" && changed) {
             // Puts back what's saved, and keeps the profile open (the app's Esc would leave it).
             e.preventDefault();
-            setText(b.persona ?? "");
+            setText(stored);
             setError(null);
           }
         }}
@@ -1038,10 +1083,10 @@ export function HowIWork({ bot: b, className }: { bot: Bot; className: string })
         className="w-full resize-none rounded-[12px] bg-white/70 px-3 py-2 text-[13px] leading-[18px] outline-none shadow-[0_0_0_1px_var(--h-e6e6e3)] placeholder:text-[color:var(--ht-9a9a98)] focus:shadow-[0_0_0_1.5px_var(--h-0a0a0a)]"
       />
       <div className="flex items-center gap-2">
-        <button disabled={!changed || busy} onClick={() => void save()} className="rounded-full bg-[color:var(--hb-0a0a0a)] px-3 py-1.5 text-[12.5px] font-medium leading-4 text-[color:var(--bops-on-fill)] disabled:opacity-40">
-          {busy ? "Saving…" : "Save"}
+        <button disabled={!changed || busy || !!sent} onClick={() => void save()} className="rounded-full bg-[color:var(--hb-0a0a0a)] px-3 py-1.5 text-[12.5px] font-medium leading-4 text-[color:var(--bops-on-fill)] disabled:opacity-40">
+          {busy || sent ? "Saving…" : "Save"}
         </button>
-        {saved && <span className="motion-fade-in text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">Saved</span>}
+        {(saved || pending?.state === "waiting") && <span className="motion-fade-in text-[12px] leading-4 text-[color:var(--ht-6b6b6b)]">{saved ? "Saved" : REPLY_WAITS_LINE}</span>}
         {error && (
           <span role="alert" className="min-w-0 text-[12px] leading-4 text-[color:var(--ht-b42318)]">
             {error}
@@ -1137,48 +1182,3 @@ export function Uses({ state, bot: b, onOpenVault, onOpenRoutines, className }: 
 }
 
 /** Not built yet: a label that says so, wherever a feature is shown ahead of time. */
-function ComingSoon() {
-  return <span className="rounded-full bg-highlighter px-2 py-[3px] text-[10.5px] font-semibold uppercase leading-3 tracking-[0.05em] text-ink">Coming soon</span>;
-}
-
-/* ---------------- Phone ---------------- */
-
-function Phone({ state, bot: b }: { state: AppState; bot: Bot }) {
-  return (
-    <div className="flex gap-4">
-      <div className="flex w-[260px] shrink-0 items-center justify-center rounded-[20px] py-6" style={{ backgroundImage: botWash(b) }}>
-        <div className="flex h-[400px] w-[196px] rounded-[38px] bg-[color:var(--hb-0a0a0a)] p-[7px] shadow-[0_22px_44px_-16px_var(--h-28320073)]">
-          <div className="flex flex-1 flex-col items-center gap-3 rounded-[31px] bg-white px-4 pt-3">
-            <span className="h-[18px] w-[62px] rounded-full bg-[color:var(--hb-0a0a0a)]" />
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-              <Mascot botId={b.id} color={b.color} size={48} />
-              <span className="text-[13px] font-semibold">{b.name}&apos;s phone</span>
-              <span className="text-[11.5px] leading-4 text-[color:var(--ht-6b6b6b)]">Coming soon</span>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-3 py-1">
-        <span className="flex items-center gap-2">
-          <span className="text-[14px] font-semibold leading-[18px]">A real phone, not a simulator</span>
-          <ComingSoon />
-        </span>
-        <span className="text-[13px] leading-5 text-[color:var(--ht-3a3a38)]">
-          Soon {b.name} will get its own physical phone in the cloud, with its own number for calls, texts, iMessage and two-factor codes. It will drive the phone the same way it drives its computer.
-        </span>
-        <div className="flex flex-wrap gap-1.5">
-          {["Calls", "SMS", "iMessage", "2FA codes", "Apps"].map((x) => (
-            <span key={x} className="rounded-full bg-[color:var(--hb-f2f2f0)] px-2.5 py-1 text-[12px] leading-4">
-              {x}
-            </span>
-          ))}
-        </div>
-        <span className="text-[12px] leading-[17px] text-[color:var(--ht-9a9a98)]">
-          {state.shared
-            ? `Not available yet. Until then, the owner can text and call ${b.isMain ? b.name : "their main bot"} on its number.`
-            : `Not available yet. Until then, you can text and call ${b.isMain ? b.name : "your main bot"} on its number (Settings, How your bots reach you).`}
-        </span>
-      </div>
-    </div>
-  );
-}

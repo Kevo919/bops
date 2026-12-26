@@ -2,10 +2,11 @@ import "server-only";
 import { spawn, execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { redactDeep } from "@/lib/secret-patterns";
 import { stopOf, type CliEvent } from "./cli-agents";
+import { windowsBin } from "@/lib/windows-bin";
 
 /**
  * Who runs a bot task on this PC (Settings, Bot tasks on this PC):
@@ -251,11 +252,25 @@ const FILE_TOOLS: Record<string, { key: string; writes: boolean }> = {
 
 const same = (a: string) => (process.platform === "win32" ? a.toLowerCase() : a);
 /**
+ * Whether `target` names something off this PC on Windows (a network share or a device path) that isn't the
+ * workspace's own. Told from the words alone, before the disk is touched: the owner is asked first (a write is refused).
+ */
+export function offThisPc(workspace: string, target: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== "win32") return false;
+  const at = win32.resolve(workspace, target);
+  if (!at.startsWith("\\\\")) return false;
+  const root = win32.resolve(workspace).toLowerCase().replace(/\\+$/, "");
+  const low = at.toLowerCase();
+  return !(root.startsWith("\\\\") && (low === root || low.startsWith(`${root}\\`)));
+}
+
+/**
  * Whether `target` (as a file tool named it, relative to the workspace or not) really is inside `workspace`: its
  * nearest folder that exists, with every link and junction followed (realpath), then the rest of its path, which
  * doesn't exist yet and so can't be a link. Anything that can't be checked is outside.
  */
 export function insideWorkspace(workspace: string, target: string): boolean {
+  if (offThisPc(workspace, target)) return false;
   try {
     const root = realpathSync.native(/*turbopackIgnore: true*/ workspace);
     let at = resolve(root, target);
@@ -492,7 +507,7 @@ export async function stopClaude(child: ChildProcess, graceMs = 5000): Promise<b
   if (!pid) return true;
   if (process.platform === "win32") {
     if (child.exitCode === null && child.signalCode === null)
-      await new Promise<void>((r) => execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => r()));
+      await new Promise<void>((r) => execFile(windowsBin("taskkill"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => r()));
     return Promise.race([exited(child).then(() => true), sleep(graceMs + 5000).then(() => false)]);
   }
   const signal = (sig: NodeJS.Signals) => {

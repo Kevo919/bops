@@ -12,6 +12,12 @@ const os = require("node:os");
 
 const isWindows = process.platform === "win32";
 
+/** Windows' own helpers by their full address (as lib/windows-bin.ts): a bare name is looked up along PATH. */
+const windowsBin = (name) => {
+  const system = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32");
+  return name === "powershell" ? path.win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe") : path.win32.join(system, `${name}.exe`);
+};
+
 /**
  * Windows has no login shell to ask: the PATH the app was started with is already the user's (the
  * Start menu and Explorer hand every app the user's and the system's PATH).
@@ -47,7 +53,7 @@ const devServer = (repo, port, built = false) =>
 function killTree(pid) {
   if (!pid) return;
   try {
-    execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 10000 });
+    execFileSync(windowsBin("taskkill"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 10000 });
   } catch {}
 }
 
@@ -67,7 +73,7 @@ try { Invoke-WebRequest -UseBasicParsing -Method POST -TimeoutSec 8 -Headers @{ 
 taskkill /PID $env:BOPS_STOP_PID /T /F | Out-Null
 `;
   try {
-    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    execFileSync(windowsBin("powershell"), ["-NoProfile", "-NonInteractive", "-Command", script], {
       stdio: "ignore",
       windowsHide: true,
       timeout: 15000,
@@ -82,7 +88,7 @@ taskkill /PID $env:BOPS_STOP_PID /T /F | Out-Null
 function killBotChrome() {
   const script = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*\\.bops\\chrome\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
   try {
-    spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    spawn(windowsBin("powershell"), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], { detached: true, stdio: "ignore", windowsHide: true }).unref();
   } catch {}
 }
 
@@ -106,7 +112,7 @@ elseif (Get-NetTCPConnection -LocalPort ${Number(port)} -State Listen -ErrorActi
 if ($p) { "$($p.ProcessId)|$($p.ParentProcessId)|$($p.Name)|$($p.CommandLine)" }`;
   return new Promise((resolve) =>
     // The folders go in the environment, never into the script: a path is the user's, not code.
-    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 10000, env: { ...process.env, BOPS_FIND_DIRS: dirs.join("\n") } }, (err, out) => {
+    execFile(windowsBin("powershell"), ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 10000, env: { ...process.env, BOPS_FIND_DIRS: dirs.join("\n") } }, (err, out) => {
       const m = /^(\d+)\|(\d+)\|([^|]*)\|(.*)$/m.exec(String(out ?? "").trim());
       if (err || !m) return resolve(null);
       resolve({ pid: Number(m[1]), ppid: Number(m[2]), name: m[3] || "a program", cmdline: m[4] });

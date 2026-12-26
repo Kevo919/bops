@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { WebSocketServer } from "ws";
+import { standInProgram } from "./stand-in-program.mjs";
 
 const rootPath = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const rootUrl = pathToFileURL(rootPath).href;
@@ -77,15 +78,13 @@ if (process.argv[2] === "-i") {
 writeFileSync(join(bin, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 // The relay agent: says it's connected on its control address until it's stopped.
 writeFileSync(
-  join(bin, "orgo-relay"),
-  `#!/usr/bin/env node
-const [host, port] = process.argv[process.argv.indexOf("--control-addr") + 1].split(":");
+  join(bin, "orgo-relay.cjs"),
+  `const [host, port] = process.argv[process.argv.indexOf("--control-addr") + 1].split(":");
 require("http").createServer((_, res) => res.end('{"connected":true}')).listen(Number(port), host);
 `,
-  { mode: 0o755 },
 );
 process.env.PATH = `${bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`;
-process.env.BOPS_RELAY_BIN = join(bin, "orgo-relay");
+process.env.BOPS_RELAY_BIN = standInProgram(bin, "orgo-relay", join(bin, "orgo-relay.cjs"));
 const freePort = () =>
   new Promise((resolve) => {
     const s = createServer().listen(0, "127.0.0.1", () => {
@@ -1028,7 +1027,11 @@ assert.deepEqual(PI.peopleShort({ plan: "usage", limit: 0, used: 0, caps: { pro_
   upgrade: null,
 });
 const SH = await import(`${rootUrl}/lib/shared.ts`);
-assert.equal(SH.ownerCredit(Cl.outOfCreditWords()), "I'm out of Orgo credit, so I've stopped.");
+// A teammate reads whose credit it is and who can add more, never "Add credit in Settings" (their Settings can't).
+assert.equal(SH.ownerCredit(Cl.outOfCreditWords()), "I'm out of Orgo credit, so I've stopped. It's the owner's credit: only they can add more.");
+assert.equal(SH.ownerCredit("I'm out of AI credit, so I've stopped. Upgrade in Settings to keep me going."), "I'm out of AI credit, so I've stopped. It's the owner's credit: only they can add more.");
+assert.equal(SH.ownerCredit("Anything else, as it is."), "Anything else, as it is.");
+assert.equal(SH.ownerCredit(SH.ownerCredit(Cl.outOfCreditWords())), SH.ownerCredit(Cl.outOfCreditWords()), "said once, however many times it's read");
 // The card bops.bot and the sheet show, with orgo-web's prices when it said them; no dashes, no Bops plan named.
 assert.deepEqual(PI.usageCard({ hourlyCents: 12, numberCents: 350 }).lines.map((l) => l.text).slice(0, 3), ["Your computer: $0.12 an hour while it works, free while it sleeps", "AI at Orgo's rate", "New Orgo accounts start with $5 of credit"]);
 for (const line of [PI.USAGE_CARD.name, PI.USAGE_CARD.computers.detail, ...PI.USAGE_CARD.lines.map((l) => l.text), B.OUT_OF_CREDIT_WAKE, B.extensionLine(Date.now())])
@@ -1514,7 +1517,7 @@ const verification = JSON.stringify({ type: "url_verification", challenge: "xyz"
 const slackSig = `v0=${createHmac("sha256", "slack_secret").update(`v0:${slackStamp}:${verification}`).digest("hex")}`;
 res = await SE.POST(request("/api/channels/slack/events", { "x-slack-request-timestamp": slackStamp, "x-slack-signature": slackSig }, verification));
 assert.deepEqual([res.status, await res.json()], [200, { challenge: "xyz" }]);
-res = await SE.POST(request("/api/channels/slack/events", { "x-slack-request-timestamp": slackStamp, "x-slack-signature": `${slackSig.slice(0, -2)}00` }, verification));
+res = await SE.POST(request("/api/channels/slack/events", { "x-slack-request-timestamp": slackStamp, "x-slack-signature": `${slackSig.slice(0, -2)}${slackSig.endsWith("00") ? "11" : "00"}` }, verification));
 assert.equal(res.status, 401);
 res = await SE.POST(request("/api/channels/slack/events", { "x-slack-request-timestamp": String(Number(slackStamp) - 600), "x-slack-signature": slackSig }, verification));
 assert.equal(res.status, 401, "stale");
@@ -2241,7 +2244,9 @@ console.log("restart: the state saved to the user's Bops Cloud first, the cloud 
   // Kept by an app at the cloud's level (offline, not refused): this Mac's changes stand, as a save's would.
   seed("u6", 4);
   await signIn("orgo_key_6", { id: "u6" });
-  assert.equal(S.getState().bots.find((b) => b.id === "sam").name, "Sam", "this Mac's copy of a bot changed on both");
+  // (A bot changed on both is this Mac's copy, each field Bops Cloud writes the other side's where only that side changed it: state-merge.ts keepBotFields.)
+  const both = S.getState().bots.find((b) => b.id === "sam");
+  assert.deepEqual([both.name, both.computerStatus], ["Samantha", "asleep"], "the newer name, which this Mac never touched, and this Mac's own change");
   assert.deepEqual(texts(), { m2: "Failed: Bops Cloud answered 426 (state_too_new)", m3: "Sam, add Dana to the list" }, "its changes and removals stand");
   assert.equal(await S.flushState(5000), true);
   signOut();

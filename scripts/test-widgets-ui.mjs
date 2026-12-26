@@ -301,7 +301,7 @@ try {
     await shot(p, "home-edit");
     const cut = await p.locator("[data-widget-title]").evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.innerText));
     assert.deepEqual(cut, [], "titles cut short in Edit");
-    assert.equal(await p.locator('[data-widget-id="w_chi"] [data-widget-title]').innerText(), "CHICAGO");
+    assert.equal(await p.locator('[data-widget-id="w_chi"] [data-widget-title]').innerText(), "Chicago");
     const first = p.locator("[data-widget]").first();
     await first.getByRole("button", { name: /^Wide size for / }).click();
     await settle(p);

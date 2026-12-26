@@ -20,7 +20,7 @@ const ownAddresses = Object.values(networkInterfaces())
   .map((a) => a!.address);
 
 const nextConfig: NextConfig = {
-  env: { BOPS_APP_VERSION: version },
+  env: { BOPS_APP_VERSION: version, BOPS_BROWSER_PROBE: process.env.BOPS_BROWSER_PROBE === "1" ? "1" : "" },
   allowedDevOrigins: ownAddresses,
   // A second app from this folder at once (the local two-person stack, scripts/dev-two-person.mjs) builds into a
   // folder of its own, as next dev locks its own. Unset, as everywhere else, it's Next's .next.
@@ -30,7 +30,8 @@ const nextConfig: NextConfig = {
   // Loaded by Node, not bundled: the AgentMail SDK lazily imports optional payment packages
   // (@x402/fetch, mppx) that aren't installed, which the bundler can't resolve.
   // @napi-rs/keyring is a native module (Windows Credential Manager, lib/server/secret-file.ts): loaded by Node too.
-  serverExternalPackages: ["agentmail", "@napi-rs/keyring"],
+  // exceljs (lib/server/docs.ts) reads zips with unzipper, which names an optional S3 package that isn't installed.
+  serverExternalPackages: ["agentmail", "@napi-rs/keyring", "exceljs"],
   // The Mac app ships this server prebuilt (.next/standalone, started by desktop/main.cjs).
   output: "standalone",
   // Images are served as they are: resizing them on a local server isn't worth shipping sharp and

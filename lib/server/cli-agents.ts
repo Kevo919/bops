@@ -1,6 +1,7 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { AGENTS, agentLabel, aiOf, anyModel, hasTerminal, isCli, keyVendor, ROUTE_NAMES, shellLabel, threadAgent, type AgentRun } from "@/lib/agents";
+import { shownAddress } from "@/lib/plain-words";
 import { redactDeep } from "@/lib/secret-patterns";
 import { BRAINS_ON, CLI_NAMES, live, planName, workspaceOf, type Bot, type Brain, type CliKind } from "@/lib/types";
 import { requireCodexPlan, ensureBrainTools, ensureClaudeCode, ensureCodex, ensureDsh, ensureOpenCode, revealBrainKey, revealNamedKey } from "./brains";
@@ -108,7 +109,7 @@ export function limitPick(text: string): "bops" | "wait" | "retry" | undefined {
 /* ---------------- Claude Code ---------------- */
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-const base = (p: unknown) => (str(p) ?? "a file").replace(/\/+$/, "").split("/").pop() || "a file";
+const base = (p: unknown) => (str(p) ?? "a file").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "a file";
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /** Claude Code's own tools as the thread shows them, worded like a Bops agent's steps ("ran npm test", "edited cart.ts"). Bops' MCP tools by their own names. */
@@ -139,7 +140,7 @@ function claudeTool(name: string, args: Record<string, unknown>): { tool: string
     case "WebSearch":
       return { tool: "search", detail: `searched "${cut(str(args.query) ?? "", 70)}"` };
     case "WebFetch":
-      return { tool: "search", detail: `read ${cut((str(args.url) ?? "a page").replace(/^https?:\/\/(www\.)?/, ""), 70)}` };
+      return { tool: "search", detail: `read ${cut(shownAddress(str(args.url) ?? "a page").replace(/^https?:\/\/(www\.)?/, ""), 70)}` };
     case "TodoWrite":
       return { tool: "note", detail: "updated its todo list" };
     case "Task":
@@ -232,7 +233,7 @@ function fileChange(changes: unknown) {
 /** A web search as the thread shows it, as a Bops agent's are (sessions.ts describeSearch). */
 function codexSearch(item: Record<string, unknown>) {
   const a = (item.action && typeof item.action === "object" ? item.action : {}) as Record<string, unknown>;
-  if (a.type === "open_page" && str(a.url)) return `read ${cut(str(a.url)!.replace(/^https?:\/\/(www\.)?/, ""), 70)}`;
+  if (a.type === "open_page" && str(a.url)) return `read ${cut(shownAddress(str(a.url)!).replace(/^https?:\/\/(www\.)?/, ""), 70)}`;
   if (a.type === "find_in_page") return `looked for "${cut(str(a.pattern) ?? "", 40)}" in the page`;
   const q = str(item.query)?.trim() || str(a.query)?.trim() || (Array.isArray(a.queries) ? a.queries.filter((x) => typeof x === "string").join(", ") : "");
   return q ? `searched "${cut(q, 70)}"` : "searched the web";
@@ -324,7 +325,7 @@ function openCodeTool(name: string, args: Record<string, unknown>): { tool: stri
     case "list":
       return { tool: "search", detail: name === "grep" ? `searched files for "${cut(str(args.pattern) ?? "", 50)}"` : `looked for files like ${cut(str(args.pattern) ?? str(args.path) ?? "", 60)}` };
     case "webfetch":
-      return { tool: "search", detail: `read ${cut((str(args.url) ?? "a page").replace(/^https?:\/\/(www\.)?/, ""), 70)}` };
+      return { tool: "search", detail: `read ${cut(shownAddress(str(args.url) ?? "a page").replace(/^https?:\/\/(www\.)?/, ""), 70)}` };
     case "todowrite":
     case "todoread":
       return { tool: "note", detail: "updated its todo list" };
@@ -1027,11 +1028,13 @@ export async function approveTool(botId: string, sessionId: string, args: Record
     // Said in the thread too, plainly: an ask nobody answered isn't a quiet no.
     if (pc && answer === "late") pc.note(`No answer in time, so approval for ${name} failed and it wasn't done.`);
     if (pc && answer === "gone") pc.note(`Approval for ${name} failed: the request went away before an answer.`);
+    // Named as whoever answered (an Admin or a member in their own Bops), the owner otherwise.
+    const who = typeof answer !== "string" ? answer.member?.name?.trim() || owner : owner;
     const why =
       typeof answer !== "string"
         ? answer.message
-          ? `${owner} said no: ${answer.message}`
-          : `${owner} said no. Don't do it, and don't do it another way.`
+          ? `${who} said no: ${answer.message}`
+          : `${who} said no. Don't do it, and don't do it another way.`
         : answer === "late"
           ? `${owner} didn't answer in time, so it wasn't done. Don't do it another way: say in your answer what you needed.`
           : "This task was stopped.";

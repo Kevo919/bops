@@ -9,6 +9,7 @@ import { bot, getState, ownerName, session } from "./store";
 import { allows, NeedsOk } from "./permission";
 import { editBotSettings } from "./bot-settings";
 import { othersThread, settingsOf, type Bot } from "@/lib/types";
+import { windowsBin } from "@/lib/windows-bin";
 
 /**
  * A bot's own MCP servers (Model Context Protocol): the servers config/bops.yaml names under `mcp:
@@ -38,6 +39,8 @@ const IDLE_MS = 60_000;
 const ANSWER_CAP = 8_000;
 /** The tool list is asked again after this long, so a changed server shows up. */
 const LIST_MS = 5 * 60_000;
+/** The most pages of tools read from one server. */
+const LIST_PAGES = 20;
 /** The most a server may send without ending its line: past this it's stopped, not kept growing in memory. */
 export const LINE_CAP = 8 * 1024 * 1024;
 /**
@@ -139,7 +142,7 @@ function killServer(proc: ChildProcess) {
   const plan = killPlan(proc);
   try {
     if (plan === "kill") proc.kill();
-    else if (plan !== "gone") execFile("taskkill", plan.taskkill, { windowsHide: true }, () => {});
+    else if (plan !== "gone") execFile(windowsBin("taskkill"), plan.taskkill, { windowsHide: true }, () => {});
   } catch {}
 }
 
@@ -222,6 +225,8 @@ async function start(name: string, def: McpServerDef): Promise<Running> {
     running.set(name, r);
     proc.on("error", (e) => fail(r!, new Error(`couldn't start "${def.command}": ${e.message}`)));
     proc.on("close", () => fail(r!, new Error("the server stopped")));
+    // A server that ended while a request was being written: said by its close, never an error nobody handles.
+    proc.stdin?.on("error", () => {});
     // Stderr is for the log (capped), never for the model: a server may chatter or leak things there.
     proc.stderr?.on("data", (d: Buffer) => {
       r.stderr = (r.stderr + d.toString()).slice(-2_000);
@@ -331,6 +336,7 @@ export async function listTools(name: string, def: McpServerDef): Promise<McpToo
   const tools = await withServer(name, def, async (r) => {
     const out: McpTool[] = [];
     let cursor: string | undefined;
+    let pages = 0;
     // A server with many tools sends them a page at a time (nextCursor): follow every page, or see only the first.
     do {
       const page = await request(r, "tools/list", cursor ? { cursor } : {});
@@ -338,7 +344,8 @@ export async function listTools(name: string, def: McpServerDef): Promise<McpToo
         if (t && typeof t === "object" && typeof (t as { name?: unknown }).name === "string")
           out.push({ name: (t as { name: string }).name, description: typeof (t as { description?: unknown }).description === "string" ? (t as { description: string }).description.slice(0, 300) : undefined, readOnly: (t as { annotations?: { readOnlyHint?: unknown } }).annotations?.readOnlyHint === true });
       cursor = typeof page?.nextCursor === "string" ? page.nextCursor : undefined;
-    } while (cursor);
+      // (A broken server that always says there's another page is read only so far.)
+    } while (cursor && ++pages < LIST_PAGES);
     return out;
   });
   listed.set(name, { tools, at: Date.now() });

@@ -43,7 +43,7 @@ const FAKES = {
   local: ["chromeExe"],
   "orgo-sign-in": ["authStatus"],
   routines: [],
-  ...(START ? { runner: ["checkIdentity", "IDENTITY_EVERY_MS", "runnerComputer", "startRunsOn", "watchIdentity", "WHO_AM_I_EVERY_MS"], "orgo-auth": ["loadOrgoKey", "lookForRunnerKey"], "free-hours": ["startActivityBeat"], "runner-chat": ["startRunnerChat"], "browser-runner": ["startBrowserRelay"] } : {}),
+  ...(START ? { runner: ["checkIdentity", "IDENTITY_EVERY_MS", "runnerComputer", "startRunsOn", "watchIdentity", "WHO_AM_I_EVERY_MS"], "orgo-auth": ["loadOrgoKey", "lookForRunnerKey"], "free-hours": ["startActivityBeat"], "runner-chat": ["startRunnerChat", "startWorkingBeat"], "browser-runner": ["startBrowserRelay"] } : {}),
 };
 const VALUES = { runner: { IDENTITY_EVERY_MS: 300000, WHO_AM_I_EVERY_MS: 60000 } };
 const loaded = [];
@@ -154,7 +154,7 @@ if (START) {
     globalThis.__fake.runner = { checkIdentity: async () => (calls.push("identity"), looks.shift() ?? "same"), runnerComputer: () => C1, startRunsOn: () => calls.push("runs-on"), watchIdentity: async () => {} };
     globalThis.__fake["orgo-auth"] = { loadOrgoKey: async () => (calls.push("key"), "sk_runner"), lookForRunnerKey: async () => (calls.push("look"), "sk_runner") };
     globalThis.__fake["free-hours"] = { startActivityBeat: () => calls.push("in-use") };
-    globalThis.__fake["runner-chat"] = { startRunnerChat: () => calls.push("chat") };
+    globalThis.__fake["runner-chat"] = { startRunnerChat: () => calls.push("chat"), startWorkingBeat: () => calls.push("working") };
     globalThis.__fake["browser-runner"] = { startBrowserRelay: () => calls.push("browser") };
     globalThis.__fake["orgo-sign-in"] = { authStatus: async () => (calls.push("state"), (ready = ++tries >= 2), {}) };
     Object.assign(process.env, good());
@@ -164,7 +164,7 @@ if (START) {
     console.log = () => {};
     await S.startRunner();
     console.log = log;
-    assert.deepEqual(calls, ["key", "identity", "identity", "state", "state", "runs-on", "in-use", "chat", "browser"], "key, which computer (again until Orgo says), the state (again until it loads), then its loops");
+    assert.deepEqual(calls, ["key", "identity", "identity", "state", "state", "runs-on", "in-use", "chat", "working", "browser"], "key, which computer (again until Orgo says), the state (again until it loads), then its loops (the working beat for its keeper too)");
     assert.deepEqual(globalThis.__fake.started, ["routines"], "the routines timer");
     for (const m of ["mail", "phone", "channels", "cloud-tunnel", "bops-sync", "access-sync", "watches", "relay", "runner-install", "mac", "attention", "orbit-sync", "memory-categories", "sessions"])
       assert.ok(!loaded.includes(m), `${m} isn't started`);
@@ -362,11 +362,15 @@ const ALLOWED = {
   "computer-ssh.ts":"one tunnel's (its wait for the socket, its idle and back-off timers), only while a preview asked for it",
   "agent-instances-chat.ts":"one ask_agent call's (whether its chat turn still goes on, cleared when the call ends)",
   "mirror.ts": "one view's",
+  "workspace-skills.ts": "the skills poll, which a runner never starts (startSkillsPoll: onRunner)",
+  "preview-password-share.ts": "one share going out (its own watch, cleared when it ends)",
+  "browser-view.ts": "one browser's pipe (its beat and its idle end), only while someone's page is open on it",
   "desktop.ts": "a page's script",
   "phone.ts": "one call's (the loop is startPhone's)",
   "channels.ts": "one link's (the listeners are startChannels')",
   "browser-runner.ts": "the runner's browser loop (loopHere(\"browser\")): what each screen's browser is doing, said to Bops Cloud as it changes",
   "permission.ts": "reading the state while one of its own requests for the user's OK is unanswered and it's up (listenForAnswers), so their reply reaches the paused run; and a brain's held call looking for its reply (heldAsk)",
+  "app-lease.ts": "one app's lease renewed while its own work on that app runs (holdApp, under withApp), stopped as it's freed",
 };
 await check("every loop and timer in lib/server is the Mac's behind its gate, or one a runner runs", () => {
   const dir = `${rootPath}/lib/server`;

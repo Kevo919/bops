@@ -79,7 +79,8 @@ token is a computer whatever Orgo says: one whose profile names no computer is r
 is a computer key Orgo never bound to its computer (`computer_key: true` without the computer scope).
 
 A computer calls only the routes marked `computer: true` (`cloud/http.ts`): `GET`/`PUT /v1/state`,
-`GET /v1/state/head`, `GET`/`POST /v1/messages`, `POST /v1/session`, and the providers' routes. Everything
+`GET /v1/state/head`, `GET`/`POST /v1/messages`, `POST /v1/session`, `POST /v1/apps/preview-password`
+(its own apps' only), and the providers' routes. Everything
 else is 403 `computer_not_allowed` ("A computer's identity can't do this."): numbers and lines, mail
 handles, Slack links, codes, backups, notices, usage, the iPhone's agent, and the tunnel (`/v1/connect`:
 one per user, so a computer there would drop the user's Mac).
@@ -195,6 +196,7 @@ Webhooks are public and proven by the provider's signature instead.
 | 1 | `GET /v1/live?ws=` (Server-Sent Events), `POST /v1/live` | Mac, iPhone | what each bot of a workspace is doing right now, to every device of the user's (see "Live") |
 | 1 | `GET /v1/live?project=`, `GET /v1/ws/<project>/state` | Mac | a workspace shared with the user, watched (see "Shared workspaces") |
 | 1 | `POST /v1/ws/<project>/act` | Mac | something a member with Write does there, queued for the owner's Mac (see "Shared workspaces") |
+| 1 | `POST /v1/apps/preview-password` | Mac, computer | a site's Preview password just set, from the owner's Bops or the app's own computer, kept for the people with Your Apps at Write (`preview-passwords.ts`); the owner's Mac's check of what Orgo has lands only over the entry it saw (`seen`); 204, never said back |
 | 1 | `POST /v1/internal/members-changed` | orgo-web | someone's access to a project changed (signed; see "Shared workspaces") |
 | 3,4 | `POST /hooks/agentphone` | AgentPhone | texts and call turns for any user's number |
 | 3,4 | `POST /hooks/openai` | OpenAI | incoming GPT-Live calls over a SIP trunk (dormant) |
@@ -234,8 +236,11 @@ Idempotent, safe to call at every app start; two at once for one user must not m
   from the tunnel, never from Composio's triggers.
 
 A service whose key the cloud doesn't have comes back `null`, and the app shows that feature as off.
-A provider that fails during setup makes the call answer 502; what was made is kept, and the next
-call finishes the rest.
+AgentMail failing during setup makes the call answer 502; what was made is kept, and the next
+call finishes the rest. AgentPhone failing never does: the session comes back with `agentphone: null`
+(the app works without phones), and the user's sub-account isn't looked for again for a while (1
+minute, doubling to 30; 2 minutes for everyone after a 429), as every app and bot computer asks
+again 10 seconds after a failed session.
 
 ### The proxies
 
@@ -894,7 +899,8 @@ protocol.ts "Chat through Bops Cloud"). It's set by the owner's Bops (`POST /v1/
 { wsId, mode?: "mac" | "cloud" | "auto", allowHourly? }`, read with `GET /v1/chat-routing?ws=`; Settings,
 General has the switch) or by Orgo's staff (`POST /v1/internal/chat-routing { userId, wsId, mode?, allowHourly?,
 force? }`, signed as the plan notices are), and mirrored on the workspace in the owner's state
-(`Workspace.chatOn`: "cloud", or "mac" when someone chose the Mac; `chatAuto` while Bops Cloud may move it),
+(`Workspace.chatOn`: "cloud", or "mac" when someone chose the Mac; `chatAuto` while Bops Cloud may move it;
+`chatAutoOff` where the switch shows but `mode: "auto"` is refused for the owner, so Settings says it can't come back on),
 which the owner's Mac and the runner set up go by; Bops Cloud puts the mirror back on every owner write, and
 one whose save lacked it gets one more version, Bops Cloud's, so it reads it. Turning it on waits for a Bops at
 `CLOUD_CHAT_MIN_VERSION` or newer (the asking Bops's version, or for staff the last Mac the account said: a
@@ -1212,6 +1218,7 @@ deleted user's tombstone 3 days after the last delete (`DELETED_KEEP_DAYS`), or 
 | `tunnel.ts`, `hooks.ts`, `slack.ts`, `state.ts` | 3: the tunnel, webhooks, Slack, state |
 | `live.ts` | what each bot is doing right now, streamed to the user's devices (in memory only) |
 | `turns.ts` | chat through Bops Cloud: messages written here first, their answers owed to the bots' computers, the runners' stream, waking |
+| `runner-release.ts` | the signed runner releases (bops.bot/download/runner/latest.json, read every 10 minutes and checked against the release keys built in): a runner's version is kept only up to the newest, and the owner's record of a runner written only for one of them (`turns.ts recordRunner`) |
 | `browser.ts` | the bot's browser: the runner's socket, each viewer's stream, take over and input, and who may (in memory only) |
 | `lines.ts`, `voice.ts`, `calls.ts` | 4: who owns each line, a call's turns answered here, GPT-Live calls (dormant) |
 | `agent.ts`, `agent-prompt.ts`, `honcho.ts` | 5: the main bot's chat from the phone, what the bot is told there, and its memory |

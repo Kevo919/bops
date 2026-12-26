@@ -5,6 +5,7 @@ import { appsStayLine, live, type AppState, type Bot, type Effort } from "@/lib/
 import { Mascot } from "./mascot";
 import { AskInPlace, needsYou, post } from "./ui";
 import { EFFORT_HINT, type Section } from "./bot-panel";
+import { plainTitle } from "@/lib/plain-words";
 
 /** What the menu's actions do, from the app (bops-app.tsx). */
 export type BotMenuActions = {
@@ -54,9 +55,9 @@ export function BotMenu({ state, bot: b, x, y, onClose, actions }: { state: AppS
   const asking = sessions.find((s) => needsYou(s) && !s.askWhere);
   const working = sessions.filter((s) => live(s) && !s.askWhere);
   const status = asking
-    ? { dot: "needs", text: `Needs you: ${asking.title}` }
+    ? { dot: "needs", text: `Needs you: ${plainTitle(asking.title)}` }
     : working.length
-      ? { dot: "busy", text: working.length > 1 ? `Working on ${working.length} things` : `Working on ${working[0].title}` }
+      ? { dot: "busy", text: working.length > 1 ? `Working on ${working.length} things` : `Working on ${plainTitle(working[0].title)}` }
       : { dot: "", text: b.role || "Idle" };
   const routines = state.routines.filter((r) => r.botId === b.id);
   const reach = [b.phone && "number", b.email && "inbox"].filter(Boolean).join(" and ");
@@ -120,7 +121,7 @@ export function BotMenu({ state, bot: b, x, y, onClose, actions }: { state: AppS
           <span className="flex-1">Routines</span>
           <span className="truncate text-[12px] text-[color:var(--ht-9a9a98)]">{routines.length ? `${routines.filter((r) => r.enabled).length} on` : "None yet"}</span>
         </button>
-        <button role="menuitem" onClick={go(() => actions.onProfile(b.id, "phone"))} className={row}>
+        <button role="menuitem" onClick={go(() => actions.onProfile(b.id, "details"))} className={row}>
           <span className="flex-1">Phone and email</span>
           <span className="truncate text-[12px] text-[color:var(--ht-9a9a98)]">{reach || "Set up"}</span>
         </button>
@@ -213,7 +214,7 @@ function DeleteBot({ state, bot: b, onCancel, onDone }: { state: AppState; bot: 
     <div className="px-1 pb-1">
       <AskInPlace compact danger focus="cancel" title={`Delete ${b.name}?`} line="This can't be undone." action={`Delete ${b.name}`} busy={busy} error={error} onConfirm={() => void remove()} onCancel={onCancel}>
         <div className="flex flex-col gap-1">
-          <span className="font-mono text-[10.5px] font-medium tracking-[0.06em] text-[color:var(--ht-b42318)]">GOES WITH {b.name.toUpperCase()}</span>
+          <span className="text-[12px] font-semibold leading-4 text-[color:var(--ht-b42318)]">Goes with {b.name}</span>
           {goes.map((g) => (
             <span key={g} className="text-[12.5px] leading-[17px] text-ink">
               {g}
@@ -221,7 +222,7 @@ function DeleteBot({ state, bot: b, onCancel, onDone }: { state: AppState; bot: 
           ))}
         </div>
         <div className="flex flex-col gap-1 border-t border-[color:var(--h-fecdca)] pt-2">
-          <span className="font-mono text-[10.5px] font-medium tracking-[0.06em] text-[color:var(--ht-6b6b6b)]">STAYS</span>
+          <span className="text-[12px] font-semibold leading-4 text-[color:var(--ht-6b6b6b)]">Stays</span>
           <span className="text-[12.5px] leading-[17px] text-[color:var(--ht-3a3a38)]">{stays.join(", ").replace(/^./, (c) => c.toUpperCase())}</span>
           {madeApps && <span className="text-[12.5px] leading-[17px] text-[color:var(--ht-3a3a38)]">{madeApps}</span>}
         </div>

@@ -82,6 +82,9 @@ export function fromShared(blob: Blob, device: string): Blob {
  *   a request for the user's OK keeps its reply, never back to unanswered (mergeApproval), and one taken
  *   out on either side stays out, whatever the other changed: only the Bops that asked takes one out, once
  *   it has read the reply, so a second reply or a Stop that crossed it never brings it back to be read again;
+ *   a bot is this Mac's copy with each field Bops Cloud writes for a teammate (its How I work, keys, permissions,
+ *   name, effort, where it runs, Just do it, data off, app access) the other side's where only that side changed
+ *   it (keepBotFields);
  *   a workspace goes field by field (each field changed on both is this Mac's), so a rename on one
  *   Mac and a names sync on the other (workspaces.ts noteOrgoName, which only notes when Orgo last
  *   changed its project) both stay, and the old name never comes back over the new one, and its
@@ -140,20 +143,75 @@ const KEPT_MARKS = ["sessions", "routines", "watches"] as const;
 
 function mergeValue(key: string, b: unknown, m: unknown, t: unknown, top: boolean, me?: Me): unknown {
   const v = mergeEither(key, b, m, t, top, me);
-  if (top && key === "workspaces") return keepAppsLevels(v, [m, t, b]);
+  if (top && key === "workspaces") return keepAppsLevels(keepRemovals(v, b, m, t, me), [m, t, b]);
   return top && (KEPT_MARKS as readonly string[]).includes(key) ? keepMarks(v, [b, m, t]) : v;
+}
+
+/** How many removals a workspace keeps (lib/hosted-apps.ts APPS_REMOVED_KEPT). */
+const REMOVED_KEPT = 10;
+
+/**
+ * Apps someone other than the owner removed (Workspace.appsRemoved, rows by their act's `key`), put together from both
+ * sides: every row either has (one changed on one side only is that side's, changed on both this Mac's, an older Bops's
+ * theirs), newest first, REMOVED_KEPT at most. And an app a row new on either side since `base` names (one that went:
+ * `ok`) stays removed, even where the other side changed it meanwhile (its record, what members see of it and its
+ * Preview passwords): Bops Cloud dropped it as the app's own computer said it was off the web, and a Mac that touched
+ * it since would otherwise bring it back. A row both sides had already never drops one: an app of that name made after
+ * both saw the removal is a new app, and stays (so is one where both sides have the row, as a Mac's first merge does).
+ */
+export function keepRemovals(merged: unknown, base: unknown, mine: unknown, theirs: unknown, me?: Me): unknown {
+  if (!Array.isArray(merged)) return merged;
+  const wsIn = (copy: unknown, id: string): Blob | undefined => (Array.isArray(copy) ? copy.find((x): x is Blob => isObject(x) && x.id === id) : undefined);
+  const rowsOf = (w: Blob | undefined): Blob[] => (w && Array.isArray(w.appsRemoved) ? w.appsRemoved.filter((r): r is Blob => isObject(r) && typeof r.key === "string" && typeof r.app === "string") : []);
+  return merged.map((w) => {
+    if (!isObject(w) || typeof w.id !== "string") return w;
+    const [b, m, t] = [rowsOf(wsIn(base, w.id)), rowsOf(wsIn(mine, w.id)), rowsOf(wsIn(theirs, w.id))];
+    if (!m.length && !t.length) return w;
+    const was = new Map(b.map((r) => [r.key as string, r]));
+    const byKey = new Map<string, Blob>();
+    for (const r of m) byKey.set(r.key as string, r);
+    for (const r of t) {
+      const k = r.key as string;
+      const x = byKey.get(k);
+      // Changed on one side only: that side's. On both: this Mac's (an older Bops's: theirs).
+      if (!x || (was.has(k) && same(x, was.get(k))) || (me?.older && !same(r, was.get(k)))) byKey.set(k, r);
+    }
+    const rows = [...byKey.values()].sort((x, y) => (Number(y.at) || 0) - (Number(x.at) || 0)).slice(0, REMOVED_KEPT);
+    const out: Blob = { ...w, appsRemoved: rows };
+    // Removed since the base on one side, which the other hasn't seen: gone from the result, whatever the other side did
+    // to it. (One both sides have, the base or not, was seen by both: an app of its name since is a new one.)
+    const inM = new Set(m.map((r) => r.key as string));
+    const inT = new Set(t.map((r) => r.key as string));
+    const gone = new Set(rows.filter((r) => r.ok === true && !was.has(r.key as string) && !(inM.has(r.key as string) && inT.has(r.key as string))).map((r) => r.app as string));
+    if (gone.size) {
+      if (isObject(out.hostedApps)) out.hostedApps = Object.fromEntries(Object.entries(out.hostedApps).filter(([name]) => !gone.has(name)));
+      if (isObject(out.appsForMembers) && isObject(out.appsForMembers.apps))
+        out.appsForMembers = { ...out.appsForMembers, apps: Object.fromEntries(Object.entries(out.appsForMembers.apps).filter(([name]) => !gone.has(name))) };
+      if (isObject(out.previewPasswords)) {
+        const left = Object.fromEntries(Object.entries(out.previewPasswords).filter(([k]) => !gone.has(k.split("/")[0])));
+        if (Object.keys(left).length) out.previewPasswords = left;
+        else delete out.previewPasswords;
+      }
+    }
+    return same(out, w) ? w : out;
+  });
 }
 
 const LEVELS = new Set(["none", "read", "write"]);
 
-/** What keepAppsLevels puts back, each with what it may be: Your Apps (MemberAccess.apps) and Use its computer (MemberAccess.computer). */
-const KEPT_ACCESS: [string, ReadonlySet<string>][] = [
-  ["apps", LEVELS],
-  ["computer", new Set(["use", "none"])],
+/**
+ * What keepAppsLevels puts back, each with what it may be: Your Apps (MemberAccess.apps), Use its computer
+ * (MemberAccess.computer), and what they may change (MemberAccess.can: an object, `{}` when every switch is off).
+ */
+const KEPT_ACCESS: [string, (v: unknown) => boolean][] = [
+  ["apps", (v) => typeof v === "string" && LEVELS.has(v)],
+  ["computer", (v) => v === "use" || v === "none"],
+  ["can", (v) => isObject(v)],
 ];
 
 /**
- * A person's Your Apps level (MemberAccess.apps) and Use its computer (MemberAccess.computer) put back where an older
+ * A person's Your Apps level (MemberAccess.apps), Use its computer (MemberAccess.computer) and what they may change
+ * (MemberAccess.can) put back where an older
  * Bops dropped them: its People sheet, or its own look at who's still there, rewrites a person's entry as
  * `{ others, bots }` and loses them (they read as none: access lost, never gained). For each entry of the merged
  * `merged` workspaces without one, what that person had in the first of `copies` (this side's, the other's, the one
@@ -180,7 +238,7 @@ export function keepAppsLevels(merged: unknown, copies: unknown[]): unknown {
         if ((map[key] as Blob)[field] !== undefined) continue;
         for (const copy of copies) {
           const had = entryIn(copy, w.id, key);
-          if (!had || !ok.has(had[field] as string) || (e.invite === true && had.invite !== true)) continue;
+          if (!had || !ok(had[field]) || (e.invite === true && had.invite !== true)) continue;
           map[key] = { ...(map[key] as Blob), [field]: had[field] };
           changed = true;
           break;
@@ -211,20 +269,146 @@ function mergeEither(key: string, b: unknown, m: unknown, t: unknown, top: boole
   if (same(t, b)) return m;
   // Both changed it.
   if (top && key === "usage" && Array.isArray(m) && Array.isArray(t)) return usageOf(m, t);
+  // The owner's own phones and the numbers that texted STOP: Bops Cloud writes them too (a text claimed, a STOP), so both
+  // sides' go together, number by number (mergeByValue).
+  if (top && (key === "ownerPhones" || key === "smsOptOut") && (Array.isArray(m) || m === undefined) && (Array.isArray(t) || t === undefined))
+    return mergeByValue(Array.isArray(b) ? b : [], m ?? [], t ?? [], key === "ownerPhones" ? phoneOf : (x) => (typeof x === "string" ? x : undefined), me?.older);
   if ((withIds(m) || withIds(t) || withIds(b)) && (Array.isArray(m) || m === undefined) && (Array.isArray(t) || t === undefined)) {
     const both = !top ? undefined
       : key === "routines" ? (was: Blob, x: Blob, y: Blob) => mergeRoutine(was, x, y, me)
       : key === "sessions" ? (was: Blob, x: Blob, y: Blob) => mergeSession(was, x, y, me)
       : key === "appApprovals" ? mergeApproval
       : key === "workspaces" || (me?.older && key === "bots") ? (was: Blob, x: Blob, y: Blob) => mergeObject(was, x, y, false, me)
+      : key === "bots" ? keepBotFields
+      : key === "channels" ? keepChannelFields
       : undefined;
     return mergeById(Array.isArray(b) ? b : [], (m as { id: string }[]) ?? [], (t as { id: string }[]) ?? [], both, me?.older, top && key === "appApprovals");
   }
   // A workspace's team chart (Workspace.chain) is one field, like its favorites: changed on both, the copy of the
   // Bops saving now goes whole (an older Bops's: theirs), never a mix of two charts.
   if (!top && key === "chain") return me?.older ? t : m;
+  // An app's GitHub setting (AppHosting.github) is one value too: its point (`last`) is of its own repo, branch and folder.
+  if (!top && key === "github" && (isObject(m) || isObject(t))) return githubWhole(b, m, t, me);
   if (isObject(m) && isObject(t)) return mergeObject(isObject(b) ? b : {}, m, t, false, me);
   return me?.older ? t : m;
+}
+
+/**
+ * An app's GitHub setting changed on both sides (lib/hosted-apps.ts AppHosting.github), never mixed: a point (`last`) is
+ * only ever of the repo, branch and folder it was made for. The side that changed where it publishes (Bops Cloud keeping an
+ * Admin's setting while this Mac published or linked: cloud/members.ts githubHere) goes whole over one that only moved its
+ * point, as a new setting needs a new Link anyway; both moved it, or neither: this Mac's (an older Bops's: theirs).
+ */
+function githubWhole(base: unknown, mine: unknown, theirs: unknown, me?: Me): unknown {
+  const where = (x: unknown) => (isObject(x) ? canonical({ ...x, last: undefined }) : "");
+  const moved = (x: unknown) => where(x) !== where(base);
+  if (moved(theirs) && !moved(mine)) return theirs;
+  if (moved(mine) && !moved(theirs)) return mine;
+  return me?.older ? theirs : mine;
+}
+
+/** A bot's "How I work" and who wrote it (Bot.persona, Bot.personaBy): one field, as one Save or an Admin's change writes both. */
+const HOW_I_WORK = ["persona", "personaBy"] as const;
+/**
+ * The fields of a bot Bops Cloud writes for a teammate in a workspace where everything goes through the cloud
+ * (cloud/members.ts: How I work, a key, an Always allow, a change from its settings), each one field (How I work two
+ * written as one): what keepBotFields merges one by one.
+ */
+const CLOUD_WRITES: readonly (readonly string[])[] = [
+  HOW_I_WORK,
+  ["keys"],
+  ["permissions"],
+  ["name"],
+  ["effort"],
+  ["runsOn"],
+  ["autoApprove"],
+  ["dataOff"],
+  ["access"],
+  // Its phone number and line (a plan change Bops Cloud takes), its email address and inbox, and its voice on calls (a
+  // rename or call voice it follows): each pair one field, as they're written together.
+  ["phone", "phoneLine"],
+  ["email", "mail"],
+  ["voice"],
+];
+
+/**
+ * A bot changed on both sides: this Mac's copy, with each field Bops Cloud writes (CLOUD_WRITES) the other side's where
+ * only that side changed it: what a teammate changed through Bops Cloud while this Mac was away or busy (cloud/members.ts:
+ * an Admin's How I work, a key given or taken away, an Always allow, a setting) stands over this Mac's older copy,
+ * whatever else of the bot this Mac changed meanwhile (how its computer is doing, its RAM). Changed on both, this Mac's
+ * as before.
+ */
+function keepBotFields(base: Blob, mine: Blob, theirs: Blob): Blob {
+  let out = mine;
+  for (const field of CLOUD_WRITES) {
+    const changed = (x: Blob) => field.some((k) => !same(x[k], base[k]));
+    if (changed(mine) || !changed(theirs)) continue;
+    if (out === mine) out = { ...mine };
+    for (const k of field) {
+      if (theirs[k] === undefined) delete out[k];
+      else out[k] = theirs[k];
+    }
+  }
+  return out;
+}
+
+/** Who's paired with a channel link (ChannelLink.owner, ownerName) and its pairing code with its tries: one field, as pairing writes them together. */
+const PAIRING = ["owner", "ownerName", "pairCode", "pairCodeAt", "pairTries"] as const;
+
+/**
+ * A channel link (ChannelLink) changed on both sides: this Mac's copy, with who's paired and the pairing code (PAIRING, one
+ * field) the other side's where only that side changed them (Bops Cloud pairing a Slack link with the code sent there),
+ * and its Slack part (`slack`) put together key by key, so the direct message Bops Cloud learned (`dm`) and the channels
+ * this Mac read both stay. Changed on both, this Mac's as before.
+ */
+function keepChannelFields(base: Blob, mine: Blob, theirs: Blob): Blob {
+  const out: Blob = { ...mine };
+  const changed = (x: Blob) => PAIRING.some((k) => !same(x[k], base[k]));
+  if (!changed(mine) && changed(theirs))
+    for (const k of PAIRING) {
+      if (theirs[k] === undefined) delete out[k];
+      else out[k] = theirs[k];
+    }
+  const slack = mergeEither("slack", base.slack, mine.slack, theirs.slack, false);
+  if (slack === undefined) delete out.slack;
+  else out.slack = slack;
+  return same(out, mine) ? mine : out;
+}
+
+/** An owner phone's number (lib/types.ts AppState.ownerPhones): what mergeByValue keeps them by. */
+const phoneOf = (x: unknown) => (isObject(x) && typeof x.number === "string" ? x.number : undefined);
+
+/**
+ * A list of values changed on both sides, kept by each one's key (`keyOf`: a number), not by place: every one either side
+ * added since `base` stays, and one either side removed goes, even where the other changed it. One in both, changed on
+ * one side only, is that side's; on both, this Mac's (an older Bops's: theirs). This Mac's order, the others' new ones
+ * after. One with no key is this Mac's as it is.
+ */
+function mergeByValue(base: unknown[], mine: unknown[], theirs: unknown[], keyOf: (x: unknown) => string | undefined, older = false): unknown[] {
+  const b = new Map(base.flatMap((x) => (keyOf(x) !== undefined ? [[keyOf(x)!, x] as const] : [])));
+  const t = new Map(theirs.flatMap((x) => (keyOf(x) !== undefined ? [[keyOf(x)!, x] as const] : [])));
+  const m = new Set(mine.map(keyOf));
+  const out: unknown[] = [];
+  for (const x of mine) {
+    const k = keyOf(x);
+    if (k === undefined) {
+      out.push(x);
+      continue;
+    }
+    const was = b.get(k);
+    const other = t.get(k);
+    // Removed on their side: gone.
+    if (other === undefined) {
+      if (!b.has(k)) out.push(x);
+      continue;
+    }
+    out.push(b.has(k) && same(x, was) ? other : b.has(k) && !same(other, was) && older ? other : x);
+  }
+  for (const x of theirs) {
+    const k = keyOf(x);
+    if (k !== undefined && !m.has(k) && !b.has(k)) out.push(x);
+  }
+  return out;
 }
 
 /**

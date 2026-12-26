@@ -243,7 +243,9 @@ export type MacToCloud =
  *   and an inbox the cloud set up for it, paused, or given back. The Mac takes them into its state.
  * - "member": something a member with Write did in the owner's workspace from their own Bops
  *   (MemberActPayload), checked by Bops Cloud and again by the Mac, which carries it out as the
- *   member's. Kept MEMBER_ACT_MS: an older one is dropped, never done late.
+ *   member's. Kept MEMBER_ACT_MS: an older one is dropped, never done late. Never for a workspace where
+ *   everything goes through the cloud (cloud/turns.ts allCloud): Bops Cloud and the bots' own computers
+ *   do those acts (cloud/members.ts cloudAct), the owner's Mac on or off.
  */
 export type PendingKind = "agentphone" | "call" | "slack" | "plan" | "member";
 
@@ -357,7 +359,11 @@ export const CLOUD_TUNNEL_HEADER = "x-bops-cloud";
  * (PATCH /v1/ws/<id>/routing) and wake a bot's computer (POST /v1/ws/<id>/wake); SharedWsSlice.adminActs says when the
  * owner's Bops is new enough to take what waits for it (ADMIN_POWERS_MIN_VERSION).
  */
-export const CLOUD_CAPS = ["roles", "admin_powers"] as const;
+/**
+ * "keys": it carries the Keys scope (WsAccess.keys from orgo-web, SharedWsSlice.keys: an Admin, a Member the owner or an
+ * Admin gave it) and takes the "key" act (MemberAct), so the owner's People sheet says Keys works for them now.
+ */
+export const CLOUD_CAPS = ["roles", "admin_powers", "keys"] as const;
 export type CloudCap = (typeof CLOUD_CAPS)[number];
 /** GET /health: the database answers (`ok`), how many Macs hold a tunnel, and CLOUD_CAPS (none from a Bops Cloud before them). */
 export type CloudHealth = { ok: boolean; macs: number; caps?: string[] };
@@ -486,6 +492,14 @@ export const USAGE_APP_HEADER = "x-bops-app";
  * (cloud/app-version.ts).
  */
 export const APP_VERSION_HEADER = "x-bops-version";
+/**
+ * Which build of its version a computer's runner runs (Next's BUILD_ID, as its bundle is named:
+ * bops-server-<version>-<BUILD_ID>.tgz), sent with every call to the cloud from a runner from
+ * CLOUD_SELF_MIN_VERSION on (lib/server/app-version.ts appHeaders). Bops Cloud keeps it with the runner's
+ * version (bops.runner_seen) and writes the owner's record of a runner only for a version and build that
+ * match a signed release (cloud/turns.ts recordRunner). A Mac sends none.
+ */
+export const RUNNER_BUILD_HEADER = "x-bops-build";
 
 /**
  * Sent as "off" by an app whose Mac sends no usage events (BOPS_TELEMETRY=0, DO_NOT_TRACK=1, a
@@ -571,6 +585,8 @@ export type PhoneMessage = {
   via?: "text" | "email" | "slack" | "telegram" | "discord";
   options?: string[];
   photos?: number;
+  /** The names of files added with it, on a bot's computer's Desktop (not on the phone). A phone from before shows the text alone. */
+  files?: string[];
   taskId?: string;
   answers?: string;
 };
@@ -715,7 +731,18 @@ export const WS_ROLES: readonly WsRole[] = ["owner", "admin", "member"];
  * An `admin` (Orgo's role) has every bot, Your Apps at Write and Use its computer in Bops, whatever the owner's state
  * keeps for them (cloud/ws-slice.ts viewerAccess); only the owner deletes the workspace.
  */
-export type WsAccess = { role: WsRole; ownerUserId: string; bopsWsId: string | null; name: string; joinedAt?: number; computerUse?: boolean; ownerEmail?: string };
+/**
+ * `keys`: whether they have Keys (SharedWsSlice.keys), from an orgo-web that keeps it (project_members.bops_keys): true for
+ * the owner and an Admin of a Bops workspace, a Member's as the owner or an Admin set it in People, false for a share
+ * link's guest whatever their role. Bops Cloud goes by it when it's there; an orgo-web from before sends none, and then an
+ * Admin has Keys and a Member doesn't (cloud/member-access.ts holdsKeys).
+ */
+/**
+ * `coOwner`: the owner made this Admin the same as themself in this one workspace ("Same as owner" in Team; orgo-web keeps
+ * it, only the owner sets it): what the owner may do there, they may, but delete it, hand it over or make a co-owner
+ * (cloud/member-access.ts OWNER_ALWAYS). Only ever beside role "admin"; from an orgo-web before it, none.
+ */
+export type WsAccess = { role: WsRole; ownerUserId: string; bopsWsId: string | null; name: string; joinedAt?: number; computerUse?: boolean; ownerEmail?: string; keys?: boolean; coOwner?: true };
 /** The code a project with no Bops workspace of its own is refused with (one "bops" project would show every workspace). */
 export const WS_NOT_SHAREABLE = "not_shareable";
 
@@ -781,12 +808,136 @@ export type SharedWsSlice = {
    * said, or the owner's computers aren't all the same kind: then it's "the owner's computer".
    */
   platform?: "win32" | "darwin" | "linux";
+  /**
+   * For a co-owner alone (WsAccess.coOwner), once what they may do goes through: everything here goes through the cloud
+   * (cloud/turns.ts allCloud), or the owner's last Mac is at CO_OWNER_MIN_VERSION. Their window then opens what only the
+   * owner's had (cloud/member-access.ts CoOwnerPower). Part of the fingerprint.
+   */
+  coOwner?: true;
+  /**
+   * For an Admin alone, from a Bops Cloud that passes it: the owner's Bops is new enough to publish for them
+   * (ADMIN_PUBLISH_MIN_VERSION), so their Your Apps shows Publish (MemberAppAct env "prod"). Part of the fingerprint.
+   */
+  adminPublish?: true;
+  /**
+   * Keys, for someone other than the owner who has it (cloud/member-access.ts holdsKeys): as orgo-web says it (WsAccess.keys:
+   * an Admin, or a Member the owner or an Admin gave it; never a share link's guest), and an Admin from an orgo-web that doesn't say. They add, replace, remove, see and copy the workspace's
+   * own keys on orgo-web with their own Orgo key (its /api/projects/<id>/bops-keys routes: This workspace, kept in the
+   * owner's vault under the workspace's Orgo project), and pick which bots use any key the workspace sees (the "key" act).
+   * With it, each bot shown carries the keys it may use (lib/types.ts Bot.keys: names only). Part of the fingerprint.
+   * Unset for the owner, for anyone without it, and from a Bops Cloud before it.
+   */
+  keys?: true;
+  /**
+   * With `keys`: the keys the workspace's bots see, as the owner's Mac last read its vault (lib/types.ts
+   * Workspace.keysForMembers): names and whose, never a value. None before the owner's Mac has said.
+   */
+  keyNames?: SharedKey[];
+  /** With `keys`: the owner's Bops takes the "key" act (KEYS_MIN_VERSION), so bots' keys switch from here. Part of the fingerprint. */
+  keyActs?: true;
+  /**
+   * What they may change (cloud/member-access.ts Power: an Admin every one, a Member the ones turned on for them in Team), for
+   * anyone but the owner, so their window opens what each lets them change. Part of the fingerprint. None: nothing.
+   */
+  can?: string[];
+  /** With `can`: the owner's Bops takes the "change" act (CHANGES_MIN_VERSION). Part of the fingerprint. */
+  changes?: true;
+  /**
+   * With `apps` at Write, for an Admin or a Member with App secrets (cloud/member-access.ts POWER_OF.publish), once the
+   * owner's last Mac is at GITHUB_ACTS_MIN_VERSION: Your Apps sets where an app publishes on GitHub, links it, and brings
+   * GitHub's changes in (MemberAppAct "github", "githubLink", "githubPull"), which the app's own computer does with the
+   * owner's Mac off. Part of the fingerprint.
+   */
+  appGithub?: true;
+  /**
+   * With `apps` at Write, in a workspace where everything goes through the cloud (cloud/turns.ts allCloud), to a viewer at
+   * CLOUD_ALL_MIN_VERSION: the kinds of job its apps' own computers do now (cloud/config.ts BOPS_APP_JOBS), so Your Apps
+   * shows only the buttons that go through, and says "Sending to its computer". Part of the fingerprint.
+   */
+  appJobs?: AppJobKind[];
+  /**
+   * With `apps` at Write, to a viewer at CLOUD_ALL_MIN_VERSION who may remove apps (an Admin always, a Member with Remove
+   * apps on), once that's done here: by the app's own computer in a workspace where everything goes through the cloud
+   * ("remove" in `appJobs`), or by the owner's Mac at CLOUD_ALL_MIN_VERSION. Part of the fingerprint.
+   */
+  appRemove?: true;
+  /**
+   * With `can`: what the owner's Mac did with their last changes (Workspace.changesDone): each by their key, done or why
+   * not, so their window says one that didn't go. Only their own.
+   */
+  changed?: { key: string; ok: boolean; error?: string }[];
+  /**
+   * With "chart" in `can`: the workspace's org chart (lib/chain.ts Chain, Workspace.chain) as the owner's state keeps it,
+   * its people's entries (by their access key) included, so the Org chart draws and changes it.
+   */
+  chain?: Record<string, unknown>;
 };
+/**
+ * A key the workspace's bots see (SharedWsSlice.keyNames), by its vault name (STRIPE_SECRET_KEY): "workspace" its own
+ * (This workspace), "all" the owner's for all their workspaces, which stays the owner's (named, never shown, replaced or
+ * removed by anyone else, nor given to a bot: OWNERS_KEY_LINE); `from` another of the owner's workspaces' own, switched on
+ * here (Used in), the owner's too.
+ */
+export type SharedKey = { name: string; scope: "workspace" | "all"; from?: true };
+/** A key's vault name as a "key" act and SharedKey carry it: UPPER_SNAKE, as orgo-web keeps it. */
+export const KEY_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 /** One computer's bots shown (SharedWsSlice.groups; lib/bot-groups.ts SharedGroup, spelled out). */
 export type SharedGroup = { key: string; bots: string[]; name?: string; host?: string };
 
-/** What a member with Your Apps sees of a workspace's apps (SharedWsSlice.apps): `at` when the owner's Mac last read them. */
-export type SharedApps = { level: "read" | "write"; at: number; list: SharedApp[]; /** The workspace's domains bought through Orgo: Write only. */ owned?: { id: string; domain: string }[] };
+/**
+ * A site's Preview password as Bops makes one (lib/server/hosted-apps.ts newPassword, which takes these two): its
+ * length in characters of this alphabet (letters and digits without the ones that look alike: 0, O, o, 1, l, I), case
+ * sensitive, with a letter and a digit in it. PREVIEW_PASSWORD is the same rule as a pattern, and Bops Cloud takes no
+ * other password (PREVIEW_PASSWORD_PATH).
+ */
+export const PREVIEW_PASSWORD_ABC = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; // gitleaks:allow (an alphabet, not a key)
+export const PREVIEW_PASSWORD_LENGTH = 7;
+export const PREVIEW_PASSWORD = /^(?=.*[A-Za-z])(?=.*[2-9])[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789]{7}$/;
+
+/**
+ * A site's Preview password as whoever just set it tells Bops Cloud (POST PREVIEW_PASSWORD_PATH, lib/server/preview-password-share.ts):
+ * the owner's Bops on their own key, or the app's own computer's runner on its identity. `site` is the app's own name
+ * for its own site. `password` null: it has none now (the owner turned it off). `seen`: only in place of the one Bops
+ * Cloud kept at that time (its `at`), else nothing changes: the owner's Mac telling it what it read from Orgo
+ * (lib/server/apps-for-members.ts), which never lands over a share that came after it looked. Bops Cloud keeps it on the
+ * workspace (Workspace.previewPasswords) and answers 204 with nothing in it: it never says a password back, nor whether
+ * one was the same or was kept.
+ */
+export const PREVIEW_PASSWORD_PATH = "/v1/apps/preview-password";
+export type PreviewPasswordPost = { ws: string; app: string; site: string; url: string; password: string | null; seen?: number };
+
+/**
+ * What a member with Your Apps sees of a workspace's apps (SharedWsSlice.apps): `at` the oldest read of what's shown (each
+ * app as the owner's Mac or its own computer last read it, cloud/ws-slice.ts appsFor), so the page is never fresher than
+ * its stalest app.
+ */
+export type SharedApps = {
+  level: "read" | "write";
+  at: number;
+  list: SharedApp[];
+  /** The workspace's domains bought through Orgo: Write only. */
+  owned?: { id: string; domain: string }[];
+  /**
+   * How many more apps each computer the apps are on has room for, by its room key (group-key.ts roomKeyOf: never the
+   * computer's id, nor its SharedGroup.key, which names a group to rename): Read and Write. The window tells the lines apart by it alone.
+   */
+  room?: Record<string, SharedRoom>;
+  /**
+   * Apps someone other than the owner removed lately (lib/types.ts Workspace.appsRemoved), newest first, at most 10, at Read
+   * and Write, to a viewer at CLOUD_ALL_MIN_VERSION: who, which app, and how it went. `codeLeft`: its code is still in Ingot
+   * and Delete its code can still take it (an Admin's window offers it, a "deleteCode" act): within DELETE_CODE_MS of the
+   * remove, with no app of that name made again.
+   */
+  removed?: SharedAppRemoval[];
+};
+/**
+ * A computer's room for more apps (lib/hosted-apps.ts MemberRoom, spelled out): its deploy projects and public URLs of
+ * their caps (negative: no cap), how many more new apps fit (`apps`), whether the public URLs run out first, the apps on
+ * it by name, and the bot it's named for (`bot`: only one the viewer sees; none, it's named for its apps).
+ */
+export type SharedRoom = { used: number; limit: number; urlsUsed: number; urlsLimit: number; apps: number; urlsFirst?: true; appNames: string[]; bot?: string };
+/** An app someone removed (SharedApps.removed; lib/hosted-apps.ts AppRemoval, spelled out). `key`: their act's. */
+export type SharedAppRemoval = { key: string; userId: string; name: string; app: string; ok: boolean; said?: string; codeLeft?: true; at: number };
 /** One app as a member sees it (lib/hosted-apps.ts AppForMembers, spelled out: this file imports nothing). */
 export type SharedApp = {
   name: string;
@@ -797,10 +948,21 @@ export type SharedApp = {
   url?: string;
   /** Its computer went: it needs a new home (a deploy gives it one). */
   lost?: true;
+  /**
+   * Its production is on GitHub (lib/hosted-apps.ts AppHosting.github): Publish sends what its Preview serves to this repo
+   * and branch, whose own deploy puts it live. `at`: the changeset last sent there, which is its Live (null: not linked
+   * yet), at every level (none from a Bops Cloud before it: Live is then read from `linked`, or from Published as before).
+   * At Write also its folder, the paths left alone, the workflow it runs, and where it was last the same as GitHub
+   * (`linked`: Link, Publish or Bring in; none: it isn't linked yet), so an Admin, or a Member with App secrets, links it
+   * and brings GitHub's changes in (SharedWsSlice.appGithub).
+   */
+  github?: { repo: string; branch: string; at?: string | null; path?: string; keep?: string[]; dispatch?: { workflow: string; inputs?: Record<string, string> }; linked?: { sha: string; ingot: string; when: number } };
   head?: { id: string; message: string; at: number } | null;
   /**
    * `url`: Published's address (none: no domain yet). Its Preview, where members deploy, from an owner's Bops that sends
    * it: its link, newest deploy and what it serves, whether its link asks for a password, and the password at Write only.
+   * A Preview the owner's Mac hasn't read yet has its link and password from Bops Cloud alone (ws-slice.ts sitesFilled):
+   * no deploy or what it serves (`serving` null, no `live`).
    */
   sites?: {
     name: string;
@@ -810,17 +972,82 @@ export type SharedApp = {
     previewServing?: string | null;
     previewProtected?: true;
     previewPassword?: string;
+    /** When Bops Cloud took that password (Workspace.previewPasswords' `at`): what a fingerprint goes by, never the password. */
+    previewPasswordAt?: number;
     serving: string | null;
     live: { id: string; state: string | null; when: number | null } | null;
     domains?: { domain: string; status: string }[];
   }[];
   commits?: { id: string; message: string; author: string; at: number; changes: { added: number; modified: number; deleted: number } }[];
-  /** `env`: where it went (none: from an owner's Bops before Preview, Published's). Members go back on the Preview only. */
+  /** `env`: where it went (none: from an owner's Bops before Preview, Published's). Members go back on the Preview only, an Admin on Published too (adminPublish). */
   deploys?: { id: string; state: string; at: string | null; rollback: boolean; when: number | null; live: boolean; canRollback: boolean; site: string; env?: "preview" | "prod" }[];
   /** Each site's settings: Write only. */
   settings?: Record<string, { port: number | null; install: string | null; build: string | null; start: string | null; health?: string }>;
-  acts?: { key: string; userId: string; name: string; act: "deploy" | "rollback" | "settings" | "domain"; site?: string; domain?: string; ok: boolean; said?: string; at: number }[];
+  /**
+   * Its left overs on its computer (lib/hosted-apps.ts LeftOver): projects of its repo that are no site's, which Bops never
+   * deploys to, by name and port (`link`: a web address alone), at Write only. Never their ids.
+   */
+  leftOver?: { name: string; port: number | null; link?: true }[];
+  /**
+   * `env` "prod": an Admin's Publish (a deploy) or Roll back on Published. The GitHub ones (MemberAppAct "github",
+   * "githubLink", "githubPull") only to a viewer whose Bops is at GITHUB_ACTS_MIN_VERSION: `going` while the app's
+   * computer works on it (Bops Cloud keeps how it went in its place: cloud/turns.ts finish).
+   */
+  acts?: { key: string; userId: string; name: string; act: MemberAppAct["act"]; site?: string; domain?: string; leftOver?: string; env?: "prod"; to?: string; ok: boolean; going?: true; said?: string; at: number }[];
 };
+
+/**
+ * What an app's own computer's runner tells Bops Cloud it sees of its apps (POST APPS_VIEW_PATH, lib/server/apps-view-share.ts),
+ * so Your Apps stays fresh with the owner's Mac shut: each app as lib/hosted-apps.ts AppView has it (AppForMembers
+ * without members' acts or Preview passwords, with the workspace's bought domains as `owned`). Bops Cloud keeps only its
+ * own apps' (cloud/computer-scope.ts appHomeHere), cleaned (cloud/apps-view.ts cleanAppView), in bops.app_views, never in
+ * the owner's state, and answers 204. `room`: the computer's room for more apps as members see it (lib/hosted-apps.ts
+ * MemberRoom, SharedRoom here), by its room key (cloud/group-key.ts roomKeyOf, never its id), as the owner's Mac reads
+ * it for members (Workspace.appsForMembers.room); null: no line now (no cap, or the read failed). Bops Cloud keeps it
+ * on each of the post's apps only by that computer's own room key (cloud/apps-view.ts roomKept).
+ */
+export const APPS_VIEW_PATH = "/v1/apps/view";
+export type AppsViewPost = { ws: string; apps: Record<string, unknown>; room?: Record<string, unknown> | null };
+/** A runner stream's "apps-view" event (cloud/turns.ts nudgeAppViews): share these apps' view now (none: all of this computer's). */
+export type RunnerAppsViewEvent = { ws: string; apps?: string[] };
+
+/**
+ * One lease per app (cloud/app-lease.ts, bops.app_leases), shared by every Bops of the owner's (each Mac, each computer's
+ * runner) and Bops Cloud's own jobs (cloud/turns.ts claim), so nothing on one app runs twice: a deploy, a first save of
+ * its settings or variables (each may make a deploy project), a site removed, or the app removed. The Mac and a runner
+ * hold it around their work on an app (lib/server/app-lease.ts holdApp, under hosted-apps.ts withApp); a job holds it
+ * from its claim until its end. A holder that stops renewing loses it in APP_LEASE_MS.
+ *
+ * POST APP_LEASE_PATH (AppLeaseBody), with BOPS_USER_HEADER: `take` answers AppLeaseAnswer, or 409 AppLeaseBusy while
+ * another holds it; `renew` the same (409 once it isn't this holder's any more); `free` 200 always. `holder` is
+ * "<who>:<device>:<nonce>" (nonce 8 to 32 hex characters, one per hold): Bops Cloud keeps only the nonce, and sets who
+ * ("mac" for a person, "runner" for a computer) and the device (a computer's from its sign in) itself. "job:" holders
+ * are Bops Cloud's own, never a caller's.
+ */
+export const APP_LEASE_PATH = "/v1/apps/lease";
+/** How long a lease lasts without a renew. */
+export const APP_LEASE_MS = 90_000;
+/** How often its holder renews it. */
+export const APP_LEASE_RENEW_MS = 30_000;
+/** 409: another holds the app's lease (AppLeaseBusy). */
+export const APP_BUSY = "app_busy";
+/** What's under way on an app (lib/server/hosted-apps.ts AppWork). */
+export type AppLeaseKind = "deploy" | "first" | "removeSite" | "remove";
+export type AppLeaseBody = { op: "take" | "renew" | "free"; ws: string; app: string; kind: AppLeaseKind; holder: string };
+export type AppLeaseAnswer = { ok: true; until: number };
+/** Who holds an app's lease: a job of Bops Cloud's on the app's computer, one of the owner's Macs, or a computer's runner. */
+export type AppLeaseHolder = "job" | "mac" | "runner";
+export type AppLeaseBusy = { error: string; code: typeof APP_BUSY; by: AppLeaseHolder; kind: AppLeaseKind };
+/** What a change to an app says while another holds its lease, by who holds it (`owner`: the owner's name, for a runner). */
+export const APP_BUSY_WORDS = {
+  job: (app: string) => `A change to ${app} is still going on its computer. Try again once it's done.`,
+  mac: (app: string, owner: string) => `${app} is being changed on ${owner}'s Mac right now. Try again once that's done.`,
+  otherMac: (app: string) => `${app} is being changed on another of your Macs right now. Try again once that's done.`,
+  runner: (app: string) => `${app}'s computer is changing it right now. Try again once that's done.`,
+  unreachable: (app: string) => `Bops Cloud can't be reached, so ${app} wasn't changed. Try again.`,
+};
+/** A job's claim refused (409 "busy") while another holds its app's lease: the sweep offers it again. */
+export const APP_CLAIM_BUSY = "Another change to this app comes first.";
 export type SharedWsState = {
   projectId: string;
   wsId: string;
@@ -850,10 +1077,17 @@ export const MESSAGES_PER_CHAT = 200;
  * from their own Bops: say something in a chat (a bot's 1:1 chat, or a group with every bot at Write),
  * reply in a thread, answer an ask (Allow once, Always allow, Deny with a note), stop threads, say
  * there's nothing to add, or Compact a chat or a thread (as saying something there takes). Ids are the
- * owner's, as the member's copy has them.
+ * owner's, as the member's copy has them. Who does each: the owner's Mac (lib/server/member-acts.ts) in a
+ * workspace on the Mac; in one where everything goes through the cloud (cloud/turns.ts allCloud), Bops Cloud
+ * itself (cloud/members.ts cloudAct: cloud/thread-acts.ts, cloud/change-apply.ts, orgo-web with the member's own
+ * key for a key and a rename), and the bots' own computers for what runs (a thread queued again, a chat's Compact
+ * as a job: TurnJob compactChat), the owner's Mac on or off; an app's acts go by Your Apps (MemberAppAct).
  */
 export type MemberAct =
-  | { act: "chat"; chatId: string; text: string; replyTo?: string }
+  // `files`: put on the Desktop of the computer a bot of the chat works on first (MemberFile), with the owner's Bops at
+  // MEMBER_FILES_MIN_VERSION (OWNER_BOPS_OLD), by an Admin (ADMIN_ONLY: orgo-web's uploads take no Member yet) with Use its
+  // computer (MEMBER_NO_COMPUTER). With files, `text` may be empty.
+  | { act: "chat"; chatId: string; text: string; replyTo?: string; files?: MemberFile[] }
   | { act: "reply"; sessionId: string; text: string }
   | { act: "compact"; chatId: string }
   | { act: "compact"; sessionId: string }
@@ -863,15 +1097,117 @@ export type MemberAct =
   // An Admin's (ADMIN_ONLY), with the owner's Bops new enough (OWNER_BOPS_OLD): where a thread that waits on it runs.
   // "mac" (the owner's own Mac) stays the owner's: refused for anyone else.
   | { act: "where"; sessionId: string; to: "mac" | "cloud" }
+  // An Admin's (ADMIN_ONLY), with the owner's Bops at ADMIN_PUBLISH_MIN_VERSION (OWNER_BOPS_OLD): a bot's "How I work"
+  // (lib/types.ts Bot.persona), at most MEMBER_MAX_PERSONA characters; empty clears it. `was`: the words it started from,
+  // refused (NOT_WAITING, PERSONA_CHANGED) when the bot has others now.
+  | { act: "persona"; botId: string; text: string; was: string }
+  // Keys (SharedWsSlice.keys), with the owner's Bops at KEYS_MIN_VERSION (OWNER_BOPS_OLD): let a bot they see use a key the
+  // workspace sees, by its vault name, or stop it (`on` false). Done by the owner's Mac, named as them (lib/server/member-acts.ts);
+  // where everything goes through the cloud, by Bops Cloud: orgo-web's grant with their own Orgo key, and Bot.keys (CLOUD_NOT_YET
+  // until orgo-web has the route).
+  // On is for the workspace's own keys alone: one it sees only as the owner's (scope "all", or `from`) is refused
+  // (MEMBER_OWNER_ONLY, OWNERS_KEY_LINE); off goes for any.
+  | { act: "key"; botId: string; name: string; on: boolean }
+  // A change made as the owner's own window makes it (cloud/change-routes.ts CHANGE_ROUTES: which route, which power it
+  // needs), by someone with that power (cloud/member-access.ts Power: an Admin has every one, a Member the ones turned on for them in
+  // Team), with the owner's Bops at CHANGES_MIN_VERSION (OWNER_BOPS_OLD). The workspace's own id is "@ws" (THIS_WS) in it.
+  // Done by the owner's Mac through that route (lib/server/change-acts.ts); where everything goes through the cloud, by Bops
+  // Cloud on the owner's state (cloud/change-apply.ts), but a bot's own computer, its email and its site (CLOUD_NOT_YET) and
+  // working on the owner's Mac (refused). How it went comes back on the workspace (SharedWsSlice.changed).
+  | { act: "change"; method: "POST" | "PATCH" | "PUT" | "DELETE"; path: string; query?: Record<string, string>; body: Record<string, unknown> }
   // Your Apps at Write (SharedWsSlice.apps): done by the owner's Mac, named as the member (lib/server/member-acts.ts).
   | MemberAppAct;
-/** What a member with Your Apps at Write does to an app: deploy (the newest changeset, or `at`), go back to an earlier deploy, change a site's settings, or use one of the workspace's own domains (`zone`, its id). */
+/**
+ * What a member with Your Apps at Write does to an app: deploy (the newest changeset, or `at`), go back to an earlier deploy,
+ * change a site's settings, or use one of the workspace's own domains (`zone`, its id). `env` "prod" is an Admin's alone
+ * (ADMIN_ONLY), with the owner's Bops new enough (ADMIN_PUBLISH_MIN_VERSION, else OWNER_BOPS_OLD): a deploy is Publish (what
+ * the Preview serves goes on Published, `at` the changeset they saw there), a rollback goes back on Published. None: the Preview's.
+ */
 export type MemberAppAct =
-  | { act: "deploy"; app: string; site?: string; at?: string }
-  | { act: "rollback"; app: string; deployment: string; site?: string }
+  | { act: "deploy"; app: string; site?: string; at?: string; env?: "prod" }
+  | { act: "rollback"; app: string; deployment: string; site?: string; env?: "prod" }
   | { act: "settings"; app: string; site?: string; port?: number; install?: string; build?: string; start?: string; health?: string }
-  | { act: "domain"; app: string; site?: string; zone: string; subdomain?: string };
-export const isAppAct = (a: { act: string }): a is MemberAppAct => a.act === "deploy" || a.act === "rollback" || a.act === "settings" || a.act === "domain";
+  | { act: "domain"; app: string; site?: string; zone: string; subdomain?: string }
+  | MemberRemoveAct
+  | MemberGithubAct
+  | CoOwnerAppAct;
+/**
+ * What the owner does to an app, and a co-owner does too (SharedWsSlice.coOwner, WsAccess.coOwner), never an Admin
+ * (MEMBER_OWNER_ONLY). "password": a site's Preview password made new, or turned on or off; the password itself is in no
+ * act, job, row or chat: the Bops that sets it shares it with Bops Cloud as every set is (cloud/preview-passwords.ts).
+ * "restore": the whole app put back as it was at changeset `to`, as a new changeset. "reapply": what Published serves
+ * built again, so its variables as they are now apply. Where everything goes through the cloud the app's own computer does
+ * them as a job, with a runner at CO_OWNER_MIN_VERSION; else the owner's Mac, from that version on (OWNER_BOPS_OLD).
+ */
+export type CoOwnerAppAct =
+  | { act: "password"; app: string; site?: string; to: "new" | "on" | "off" }
+  | { act: "restore"; app: string; to: string; site?: undefined }
+  | { act: "reapply"; app: string; site?: string };
+/** The kinds of CoOwnerAppAct, its job's too (TurnJob). */
+export const CO_OWNER_APP_KINDS = ["password", "restore", "reapply"] as const satisfies readonly CoOwnerAppAct["act"][];
+export const isCoOwnerAppAct = <T extends { act: string }>(a: T): a is Extract<T, { act: CoOwnerAppAct["act"] }> => (CO_OWNER_APP_KINDS as readonly string[]).includes(a.act);
+/**
+ * Taking an app, or some of it, off the web (SharedWsSlice.appRemove): an Admin's always, a Member's with Remove apps on in
+ * Team (cloud/member-access.ts Power "removeApps"), else ADMIN_ONLY (REMOVE_APPS_LINE). "remove": the app, its sites and
+ * their domains, and it leaves the workspace; `repo` (an Admin's alone): its code in Ingot too, which Bops Cloud deletes
+ * with the Admin's own key once the app is gone (a "deleteCode" act, never on a computer). "removeSite": one of its other
+ * sites (never its own, named as the app). "removeLeftOver": a left over on its computer (SharedApp.leftOver), by the name
+ * it shows, never a project id. In a workspace where everything goes through the cloud (cloud/turns.ts allCloud) the
+ * app's own computer does them as a job (TurnJob); else the owner's Mac, from CLOUD_ALL_MIN_VERSION (OWNER_BOPS_OLD).
+ * "deleteCode": an Admin's alone, done by Bops Cloud at once, only for an app removed in the last day with its code left
+ * (SharedApps.removed codeLeft).
+ */
+export type MemberRemoveAct =
+  | { act: "remove"; app: string; repo?: true; site?: undefined }
+  | { act: "removeSite"; app: string; site: string }
+  | { act: "removeLeftOver"; app: string; leftOver: string; site?: undefined }
+  | { act: "deleteCode"; app: string; site?: undefined };
+/**
+ * An app's production on GitHub, from a shared workspace's Your Apps (SharedWsSlice.appGithub): the owner's power of
+ * Publish (cloud/member-access.ts POWER_OF.publish), so an Admin always and a Member with App secrets, with the owner's
+ * last Mac at GITHUB_ACTS_MIN_VERSION (OWNER_BOPS_OLD), for an app with one site. Never `site`: one folder is one app.
+ * - "github": where it publishes (GithubSetting, cleaned as lib/hosted-apps.ts cleanGithubMirror cleans the owner's), or
+ *   null for Publish on Orgo again. Bops Cloud writes it on the owner's state itself, Mac on or off (cloud/members.ts
+ *   githubHere), keeping its point only when cloud/github-config.ts keepsPoint says. A repo, branch, folder or workflow
+ *   other than it had is set only while the workspace has a GitHub key of its own (This workspace, in Keys): the owner's
+ *   key for all their workspaces stays the owner's to point (MEMBER_OWNER_ONLY, GITHUB_KEY_LINE). `link`: then link it.
+ * - "githubLink": link it as both sides are now (lib/server/github-mirror.ts linkMirror). "githubPull": bring GitHub's
+ *   changes into Ingot, GitHub's version winning where both changed a file (mirrorPull); it needs a link (NOT_LINKED).
+ *   Both are done by the app's own computer (a turn owed to its runner: cloud/turns.ts takeAppJob, TurnMember.job), with
+ *   the owner's Mac on or off; when no runner there can (none at GITHUB_ACTS_MIN_VERSION, or no bot on it given the
+ *   GitHub key), by the owner's Mac as a member's other app acts are (lib/server/member-acts.ts).
+ */
+export type MemberGithubAct =
+  | { act: "github"; app: string; github: GithubSetting | null; link?: true; site?: undefined }
+  | { act: "githubLink"; app: string; site?: undefined }
+  | { act: "githubPull"; app: string; site?: undefined };
+/** Where an app publishes on GitHub (lib/hosted-apps.ts GithubMirror without its point, spelled out: this file imports nothing). */
+export type GithubSetting = { repo: string; branch: string; path: string; keep?: string[]; dispatch?: { workflow: string; inputs?: Record<string, string> } };
+export const isAppAct = (a: { act: string }): a is MemberAppAct =>
+  a.act === "deploy" || a.act === "rollback" || a.act === "settings" || a.act === "domain" || isRemoveAct(a) || a.act === "deleteCode" || isGithubAct(a) || isCoOwnerAppAct(a);
+/** A member's act that takes an app, a site or a left over off the web (not "deleteCode", which is an Admin's alone). */
+export const isRemoveAct = (a: { act: string }): a is Extract<MemberRemoveAct, { act: "remove" | "removeSite" | "removeLeftOver" }> =>
+  a.act === "remove" || a.act === "removeSite" || a.act === "removeLeftOver";
+/** 403 ADMIN_ONLY for a Member's remove without Remove apps on (cloud/member-access.ts POWER_WORDS.removeApps). */
+export const REMOVE_APPS_LINE = "The owner or an Admin can let you remove apps in Team.";
+export const isGithubAct = (a: { act: string }): a is MemberGithubAct => a.act === "github" || a.act === "githubLink" || a.act === "githubPull";
+/** The GitHub acts' kinds (MemberGithubAct). */
+export const GITHUB_ACT_KINDS = ["github", "githubLink", "githubPull"] as const;
+/**
+ * The first Bops that takes the GitHub acts (MemberGithubAct): an owner's Mac whose merge keeps an app's GitHub setting Bops
+ * Cloud wrote (lib/server/state-merge.ts) and that links or brings GitHub's changes in for someone else (lib/server/
+ * member-acts.ts); a runner that does it as a turn (lib/server/runner-chat.ts); a viewer's window that shows them. Bops
+ * Cloud refuses them (OWNER_BOPS_OLD) and shows no SharedWsSlice.appGithub while the owner's last Mac is older, owes a
+ * job only to a runner at it (else the owner's Mac does it), and shows the acts only to a viewer at it. Set to the release
+ * that carries it.
+ */
+export const GITHUB_ACTS_MIN_VERSION = "0.0.52";
+/** 403 MEMBER_OWNER_ONLY for a "github" act that points the GitHub key somewhere new without a key of the workspace's own. */
+export const GITHUB_KEY_LINE = "Only the owner can point the owner's own GitHub key somewhere new. Add a GitHub key for this workspace in Keys, then try again.";
+/** 409: a "githubPull" of an app that isn't linked to GitHub yet. */
+export const NOT_LINKED = "not_linked";
+/** 409: no bot on the app's computer was given the GitHub key, and the owner's Mac (which has it) isn't on to do it instead. */
+export const GITHUB_NO_KEY = "github_no_key";
 /** 403: the apps are shown to the caller at Read (Your Apps), not Write. */
 export const MEMBER_APPS_READ_ONLY = "member_apps_read_only";
 /** `key`: the member's own id for this act (8 to 64 of A-Z a-z 0-9 _ -): sent again on a retry, it's never done twice. */
@@ -903,14 +1239,23 @@ export type MemberActPayload = {
   stored?: true;
   messageId?: string;
   role?: "admin";
+  /** With `role`: orgo-web said they're a co-owner just now (WsAccess.coOwner). A Mac before CO_OWNER_MIN_VERSION ignores it. */
+  coOwner?: true;
+  /** Bops Cloud found they have Keys (cloud/member-access.ts holdsKeys, as orgo-web said it just now) as it took the act: what the owner's Mac goes by. */
+  keys?: true;
 };
 /**
  * 202. `macOn`: the owner's Bops is connected now (false: it waits up to MEMBER_ACT_MS for it). In a workspace whose chat
  * goes through Bops Cloud (cloud/turns.ts), a chat act is written at once: `stored` with the message's id (`messageId`)
  * and its turn's (`turn`, none when no answer is owed: the owner hasn't let them use the bot's computer), and `macOn`
- * true, so an app from before says "Sending…" until it lands (as it does at once).
+ * true, so an app from before says "Sending…" until it lands (as it does at once). So is an Admin's "persona" act there
+ * while the owner's Mac is away (cloud/members.ts personaHere): `stored`, and `macOn` true, so their window says Saved.
+ * A GitHub act (MemberGithubAct) Bops Cloud kept itself is `stored` too; `computer` when the app's own computer does the
+ * rest (`turn`, its job's), the owner's Mac on or off. `cloud`: Bops Cloud and the bots' computers do it, never the
+ * owner's Mac (a workspace where everything goes through the cloud: cloud/turns.ts allCloud), so the viewer's window
+ * shows it pending as "cloud", which never names the Mac and gives up after CLOUD_ACT_MS.
  */
-export type MemberActAnswer = { ok: true; macOn: boolean; stored?: true; messageId?: string; turn?: string };
+export type MemberActAnswer = { ok: true; macOn: boolean; stored?: true; messageId?: string; turn?: string; computer?: true; cloud?: true };
 /** 403: a bot the act touches is at Read for the caller (or a group has one that is). */
 export const MEMBER_READ_ONLY = "member_read_only";
 /**
@@ -938,17 +1283,112 @@ export const OWNER_BOPS_OLD = "owner_bops_old";
  * Set to the release that carries them.
  */
 export const ADMIN_POWERS_MIN_VERSION = "0.0.39";
+/**
+ * The first Bops whose Mac publishes for an Admin (MemberAppAct env "prod", lib/server/member-acts.ts): an older one would
+ * put it on the Preview, so Bops Cloud refuses it (OWNER_BOPS_OLD) for an owner whose last Mac is older. Set to the release
+ * that carries it. It also takes an Admin's change to a bot's "How I work" (the "persona" act), which an older one would
+ * drop: refused the same way.
+ */
+export const ADMIN_PUBLISH_MIN_VERSION = "0.0.40";
+/**
+ * The first Bops whose Mac takes the "key" act (lib/server/member-acts.ts) and says which keys a workspace sees for the
+ * people with Keys (Workspace.keysForMembers): an older one would drop it, so Bops Cloud refuses it (OWNER_BOPS_OLD) for
+ * an owner whose last Mac is older. Set to the release that carries it.
+ */
+export const KEYS_MIN_VERSION = "0.0.41";
+/**
+ * The first Bops whose Mac keeps an Admin's change to a bot's "How I work" that Bops Cloud wrote while that Mac was away
+ * (cloud/members.ts personaHere) when it merges a later write of its own to the same bot (lib/server/state-merge.ts
+ * keepBotFields, which from CLOUD_ALL_MIN_VERSION keeps every bot field Bops Cloud writes): an older one would put the
+ * owner's words back over it, so for an owner whose last Mac is older, Bops
+ * Cloud never writes it and the act waits for that Mac as before. Set to the release that carries it.
+ */
+export const CLOUD_PERSONA_MIN_VERSION = "0.0.42";
+/**
+ * 403 MEMBER_OWNER_ONLY for a "key" act turning on one of the owner's own keys (SharedKey scope "all", or `from`): their
+ * personal or company keys, which only the owner lets bots use. Turning one off still goes.
+ */
+export const OWNERS_KEY_LINE = "Only the owner can let bots use the owner's own keys.";
+/** 403: the act is a Keys holder's (SharedWsSlice.keys), and the caller hasn't been given Keys. */
+export const MEMBER_NO_KEYS = "member_no_keys";
+/** 403: a "change" act needs a power (cloud/member-access.ts Power) the caller hasn't been given in Team. */
+export const MEMBER_NO_POWER = "member_no_power";
 /** 409: the ask is answered, or the thread already ended (stop, dismiss). */
 export const NOT_WAITING = "not_waiting";
 /** 403: the caller is the workspace's owner, who acts in their own Bops. */
 export const OWN_WORKSPACE = "own_workspace";
 /** How many acts one member may send a minute, across every workspace shared with them. */
 export const MEMBER_ACTS_A_MINUTE = 30;
+/**
+ * How many files one member may add a minute (POST /v1/ws/<projectId>/files, one for each), across every workspace
+ * shared with them: counted apart from their acts, so the files of a message never use up the act that sends it. Four
+ * full message boxes (ATTACH_MAX each).
+ */
+export const MEMBER_FILES_A_MINUTE = 40;
 /** The most a member's message or reply may say, and a note with Deny. */
 export const MEMBER_MAX_TEXT = 8000;
 export const MEMBER_MAX_NOTE = 2000;
+/** The most a bot's "How I work" may say (the "persona" act): lib/types.ts MAX_PERSONA_CHARS, the owner's own limit. */
+export const MEMBER_MAX_PERSONA = 1500;
+/** What a change to a bot's How I work says when its words changed since the edit began (someone else saved first). */
+export const PERSONA_CHANGED = "Changed by someone else. Here's the latest.";
 /** The most threads one Stop may name ("Stop all"). */
 export const MEMBER_STOP_MAX = 20;
+
+/**
+ * A file a member added for a bot with their message (lib/added-files.ts AddedFile, the same fields): already on the
+ * Desktop of the computer that bot works on, put there by their own Bops with their own Orgo key, at the computer Bops
+ * Cloud named for it (POST /v1/ws/<projectId>/files: MemberFileTarget). The owner's Mac and the bot's computer tell the
+ * bot where it is (lib/added-files.ts filesNote), as for the owner's own.
+ */
+export type MemberFile = { id: string; name: string; size: number; path: string; botId: string; hostId: string; hostName: string };
+/** The most files one message may carry (lib/added-files.ts ATTACH_MAX). */
+export const MEMBER_FILES_MAX = 10;
+/** The biggest file Orgo's uploads take (lib/added-files.ts FILE_MAX). */
+const MEMBER_FILE_BYTES = 2 * 1024 ** 3;
+/** A short id of the owner's or Bops' (a file's, a bot's). */
+const fileId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 120;
+/**
+ * Whether `name` is a plain file name on a Desktop, as lib/added-files.ts cleanFileName and the name claimed there
+ * leave one: no folder, no hidden file, no control character, no space at either end, at most 250 bytes ("report (2).pdf").
+ */
+const plainFileName = (name: string) =>
+  name.length > 0 && name.trim() === name && !name.startsWith(".") && !/[\\/\u0000-\u001f\u007f]/.test(name) && new TextEncoder().encode(name).length <= 250;
+/** A bot's name as a file's `hostName` carries it: one line, no control character, words at both ends. */
+const plainHostName = (v: unknown): v is string => fileId(v) && v.trim() === v && !/[\u0000-\u001f\u007f]/.test(v);
+/**
+ * A message's files as a member's Bops sent them (MemberAct chat `files`), each whole and checked: a plain name on the
+ * Desktop (`path` exactly ~/Desktop/<name>), a size Orgo takes, its ids, a bot's name on one line, every id once,
+ * MEMBER_FILES_MAX at most. None sent: []. Null when any isn't one. Which bots they're for is checked against the
+ * owner's state, which names the bot whose computer each is on (cloud/members.ts filesFit, lib/server/member-acts.ts).
+ */
+export function cleanMemberFiles(v: unknown): MemberFile[] | null {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > MEMBER_FILES_MAX) return null;
+  const out: MemberFile[] = [];
+  for (const f of v) {
+    if (!f || typeof f !== "object" || Array.isArray(f)) return null;
+    const x = f as Record<string, unknown>;
+    if (!fileId(x.id) || !fileId(x.botId) || !fileId(x.hostId) || !plainHostName(x.hostName)) return null;
+    if (typeof x.name !== "string" || !plainFileName(x.name) || x.path !== `~/Desktop/${x.name}`) return null;
+    if (typeof x.size !== "number" || !Number.isSafeInteger(x.size) || x.size < 1 || x.size > MEMBER_FILE_BYTES) return null;
+    out.push({ id: x.id, name: x.name, size: x.size, path: `~/Desktop/${x.name}`, botId: x.botId, hostId: x.hostId, hostName: x.hostName });
+  }
+  return new Set(out.map((f) => f.id)).size === out.length ? out : null;
+}
+/**
+ * 200 from POST /v1/ws/<projectId>/files {botId, screen?} (cloud/members.ts filesIn): the Orgo computer a file someone
+ * adds for that bot goes on (its own, or the main bot's it shares), woken as a message to the bot would wake it, and
+ * the bot whose computer that is. Their own Bops puts the file there with their own Orgo key (lib/server/bot-files.ts).
+ */
+export type MemberFileTarget = { computerId: string; botId: string; hostId: string; hostName: string };
+/**
+ * The first Bops whose Mac takes a member's message with files (lib/server/member-acts.ts: the bot told where they are,
+ * a message of files alone): an older one would drop the files, or the whole message when it has no words, so Bops Cloud
+ * refuses files (OWNER_BOPS_OLD, before any is put on the computer) for an owner whose last Mac is older. Set to the
+ * release that carries it.
+ */
+export const MEMBER_FILES_MIN_VERSION = "0.0.48";
 /** How long an act waits for the owner's Bops to open: an older one is dropped, never done late. */
 export const MEMBER_ACT_MS = 10 * 60_000;
 /** How long a message Bops Cloud wrote already, or an answer (MemberActPayload.stored), waits for the owner's Mac to take it. */
@@ -968,13 +1408,19 @@ export const STORED_ACT_MS = 24 * 3600_000;
  * or newer (set_by "auto"), and back to the Mac whenever one can't answer (set_by "auto", or "auto-held" for a wake
  * refused, which waits a day). A choice the owner (POST /v1/chat-routing {mode: "mac" | "cloud"}) or Orgo's staff made
  * is never moved, either way; {mode: "auto"} gives it back. The owner's state carries it on each workspace
- * (Workspace.chatOn "cloud", or "mac" for a choice of the Mac; chatAuto while Bops Cloud may move it).
+ * (Workspace.chatOn "cloud", or "mac" for a choice of the Mac; chatAuto while Bops Cloud may move it; chatAutoOff where
+ * it refuses {mode: "auto"} for the owner, so the switch can't be turned back on from it).
  */
-/** What the owner's Bops sends: its own key for the message (its id is "msg_o_<key>"), the words, and the message it replies to. */
-export type ChatSendBody = { key: string; text: string; replyTo?: string };
-/** 200: the message as written (the same on a retry with the key), and its turn (none: no answer owed here: a bot with no computer, which the Mac answers). */
+/**
+ * What the owner's Bops sends: its own key for the message (its id is "msg_o_<key>"), the words, and the message it
+ * replies to. `all`: it keeps to everything through the cloud (CLOUD_ALL_MIN_VERSION), so where everything goes through
+ * the cloud (cloud/turns.ts allCloud) a group, a bot set to work on the Mac and a bot with no computer are taken too,
+ * each answered on a computer or with a note in the chat; never CHAT_NOT_IN_CLOUD for those. Without it, as before.
+ */
+export type ChatSendBody = { key: string; text: string; replyTo?: string; all?: true };
+/** 200: the message as written (the same on a retry with the key), and its turn (none: no answer owed here: a note in the chat says why, or a bot with no computer, which the Mac answers). */
 export type ChatSendAnswer = { ok: true; message: Record<string, unknown>; turn?: string };
-/** 409: this chat doesn't go through Bops Cloud (its workspace isn't switched, it's a group, or its bot has no computer): the Mac answers it as before. */
+/** 409: this chat doesn't go through Bops Cloud (its workspace isn't switched, it's a group, or its bot has no computer, without ChatSendBody.all where everything goes through the cloud): the Mac answers it as before. */
 export const CHAT_NOT_IN_CLOUD = "chat_not_in_cloud";
 /** 409: a message with that id is someone else's. */
 export const MESSAGE_TAKEN = "message_taken";
@@ -985,6 +1431,113 @@ export const MESSAGE_TAKEN = "message_taken";
 export const CHAT_NEEDS_UPDATE = "chat_needs_update";
 /** The first Bops whose Mac keeps to chat through Bops Cloud (runners kept up on identity, Use its computer, stored messages). */
 export const CLOUD_CHAT_MIN_VERSION = "0.0.36";
+/*
+ * The versions everything through the cloud goes by, each set to the release that carries its code (a PR that misses
+ * its release moves its constant to the next before it merges), what each reads, and what happens when that's older:
+ *
+ * | Constant | Value | Reads | When older |
+ * |---|---|---|---|
+ * | CLOUD_ALL_MIN_VERSION | 0.0.54 | the owner's last Mac | as today |
+ * | CLOUD_SELF_MIN_VERSION | 0.0.56 | the owner's last Mac (cloudSelf, the keeper, recordRunner, cloudDoes) | exactly today: no keeper answers, no cloud records, an empty cloudDoes, nothing of this round |
+ * | TOOLS_ON_RUNNER_MIN_VERSION | 0.0.56 | the claim and resume header; every runner of a workspace (cloudDoes.watches) | no tools, as today; the Mac looks at watches |
+ * | CLOUD_OWN_MIN_VERSION | 0.0.56 | the caller's own version (owner presses); runnerVersionOf and the claim's min_version for reapply, restore, Published settings, pictures | the owner's Bops does it as today (OWN_NOT_YET); the old runner words |
+ * | CLOUD_OUTSIDE_MIN_VERSION | 0.0.57 | every runner of a workspace (cloudDoes.routines) | routines as today |
+ * | CLOUD_FOLLOW_MIN_VERSION | 0.0.57 | runnerVersionOf of each group computer and part claims; every runner (cloudDoes.desktop) | groupSplit as today; the Mac dresses the desktop |
+ * | TEAM_JOBS_MIN_VERSION | 0.0.57 | runnerVersionOf and the claim header for answerTeammate and runRoutine | the words; 410 oldRunner |
+ * | MADE_APPS_MIN_VERSION | 0.0.57 | the claim header for make_app and change_app; lookingAt sends | not offered; lookingAt answered on the owner's Bops as today |
+ *
+ * Only the first two are here yet: each of the others comes with the PR that reads it.
+ */
+/**
+ * The first Bops with which everything in a workspace switched to the cloud goes through the cloud (cloud/turns.ts
+ * allCloud): Your Apps on the app's own computer, a teammate's other acts done by Bops Cloud, and chats answered only off
+ * the Mac. Its runner does every kind of job (TurnJob, lib/server/runner-chat.ts runnerJob), and its window shows the
+ * pending state "cloud" (MemberActAnswer.cloud) and the Remove buttons. Set to the release that carries it. Who is
+ * checked against it:
+ *
+ * | Check | Reads | When older |
+ * |---|---|---|
+ * | allCloud (everything through the cloud) | the owner's last Mac (turns.ts macNewEnough, as members.ts adminGate) | today's behavior exactly |
+ * | Owing a runner job (app kinds, compactChat), replying to a routine's ask, a group turn | turns.ts runnerVersionOf: the newer of bops.runner_seen and the Mac's record | 409 COMPUTER_NOT_READY, or the note "old". Never the Mac. |
+ * | Claiming a non-GitHub job | the claiming runner's own version header | 410, note "oldRunner" |
+ * | Remove buttons, removal rows, the "cloud" pending state | the viewer's window version | not shown |
+ * | A member's app act (not GitHub) where everything goes through the cloud | the viewer's window version | 409 VIEWER_BOPS_OLD |
+ * | Remove kinds in mac mode | the owner's last Mac | 409 OWNER_BOPS_OLD |
+ * | GitHub acts | GITHUB_ACTS_MIN_VERSION | as today |
+ * | Setting chat to "cloud" | CLOUD_CHAT_MIN_VERSION | as today |
+ */
+export const CLOUD_ALL_MIN_VERSION = "0.0.54";
+/**
+ * The first Bops of this round: bots' computers that set up and update their own runner, and a Mac that leaves to Bops
+ * Cloud each part it says it does (CloudDoes). Read from the owner's last Mac (cloud/turns.ts cloudSelf, macNewEnough):
+ * older, and everything is exactly as before, an empty cloudDoes too. From it on, Bops Cloud also does what the owner's Mac
+ * did for the bots' runners: it keeps each runner's version and build, capped at the newest signed release
+ * (cloud/runner-release.ts), writes the owner's record of a runner of a signed release that connects with none, and catches
+ * its version up after it updated itself (cloud/turns.ts recordRunner, by CLOUD_BY), and it says a computer is setting up
+ * or updating its Bops while its keeper is live (turns.ts keeperLive). Set to the release that carries it. Who is checked
+ * against it:
+ *
+ * | Check | Reads | When older |
+ * |---|---|---|
+ * | recordRunner, keeperLive, the keeper's answer (POST /v1/runner/keeper) | the owner's last Mac (turns.ts macNewEnough) | nothing written, no keeper answers, today's words exactly |
+ * | cloudDoes and the other new paths of this round (turns.ts cloudSelf) | the owner's last Mac | today's behavior exactly, an empty cloudDoes |
+ */
+export const CLOUD_SELF_MIN_VERSION = "0.0.56";
+/**
+ * The first Bops that knows a co-owner (WsAccess.coOwner): an owner's Mac that does for them what it did only for the owner
+ * (lib/server/change-acts.ts, member-acts.ts), a runner that restores an app for someone (TurnJob "restore") and whose bots
+ * take a co-owner's yes as the owner's, and a viewer's window that shows it. Where everything goes through the cloud, Bops
+ * Cloud does it whatever the owner's Mac is at. Set to the release that carries it.
+ */
+export const CO_OWNER_MIN_VERSION = "0.0.55";
+/**
+ * What Bops Cloud does for a workspace now, part by part (lib/types.ts Workspace.cloudDoes): each part is set only while
+ * Bops Cloud does it there, and a Mac or runner from CLOUD_SELF_MIN_VERSION on leaves that part to it. Only Bops Cloud
+ * writes it (cloud/turns.ts keepChatOn, from cloudDoesFor), only where cloudSelf holds, and a kill switch clears its
+ * parts. What each part leaves to Bops Cloud:
+ * - texts: the texts that came in while Bops was away (lib/server/phone.ts phoneCatchUp);
+ * - slack, calls, plans: Slack messages, calls and plan changes for the workspace (Bops Cloud's own);
+ * - reminders: reminders, on Bops Cloud's clock (lib/types.ts routineHome "cloud");
+ * - routines: the other routines, on their bots' own computers (routineHome "computer");
+ * - digest: "While you were busy" (lib/server/attention.ts flush);
+ * - watches: page and screen watches, looked at by the bot's computer (lib/types.ts watchHome);
+ * - desktop: dressing a renamed bot's desktop (lib/server/bots.ts followRename).
+ */
+export type CloudDoes = {
+  texts?: true;
+  slack?: true;
+  calls?: true;
+  plans?: true;
+  reminders?: true;
+  routines?: true;
+  digest?: true;
+  watches?: true;
+  desktop?: true;
+};
+/** Every part of CloudDoes, in the order Bops Cloud writes them. */
+export const CLOUD_DOES_PARTS: readonly (keyof CloudDoes)[] = ["texts", "slack", "calls", "plans", "reminders", "routines", "digest", "watches", "desktop"];
+/** 409: the computer that would do this has no runner, or one older than CLOUD_ALL_MIN_VERSION, and the owner's Mac never does it instead. */
+export const COMPUTER_NOT_READY = "computer_not_ready";
+/** 409: this can't be done from the cloud yet (a workspace where everything goes through the cloud), and the owner's Mac never does it instead. */
+export const CLOUD_NOT_YET = "cloud_not_yet";
+/**
+ * 409: a member's app act (not a GitHub one) from a window older than CLOUD_ALL_MIN_VERSION, in a workspace where
+ * everything goes through the cloud: its job would go to the app's own computer, and that window can't show it going
+ * there (it would say the owner's Mac didn't open in time), so it's refused at once, in UPDATE_FOR_APPS.
+ */
+export const VIEWER_BOPS_OLD = "viewer_bops_old";
+export const UPDATE_FOR_APPS = "Update Bops to change apps in this workspace.";
+/** Who did it, on what Bops Cloud wrote itself (Session.by of a thread it ended): a stale copy never brings it back. */
+export const CLOUD_BY = "cloud";
+/** How long the viewer's window shows an act pending as "cloud" (MemberActAnswer.cloud) before it says it didn't go: a job's longest wait, and some. */
+export const CLOUD_ACT_MS = 35 * 60_000;
+/**
+ * How long after an app was removed its code can still be deleted from Your Apps (cloud/members.ts deleteCodeHere): its
+ * removal row says its code is left (SharedAppRemoval.codeLeft) only that long (cloud/ws-slice.ts appsFor).
+ */
+export const DELETE_CODE_MS = 24 * 3600_000;
+/** 502: Ingot didn't answer Delete its code (down, or too slow): said in Bops Cloud's own words, never as Orgo's. */
+export const INGOT_DOWN = "ingot_down";
 /**
  * The first Bops with the owner's switch in Settings, General (components/app/chat-switch.tsx): Bops Cloud moves a
  * workspace to it by itself (cloud/turns.ts autoRoute) only for an owner whose last Mac is at this or newer, so an
@@ -1000,17 +1553,82 @@ export type RunnerCancelEvent = { id: string };
 /** Who said the message a turn answers, when a member did (Bops Cloud vouched): what the bot is told, and checked again as it claims. */
 /** `computerUse`: what orgo-web said of their Use its computer when the message was taken (WsAccess.computerUse), which the turn goes by after. */
 /** `role`: "admin" when orgo-web said so as the message was taken (an Admin's turn needs no entry: cloud/turns.ts memberStill). None: a member. */
-export type TurnMember = { userId: string; email?: string; name: string; ref: string; joinedAt?: number; projectId?: string; computerUse?: boolean; role?: "admin" };
+/**
+ * `job`: a turn that's a job for the computer (TurnJob, cloud/turns.ts takeAppJob), not words to answer: its runner does
+ * it (lib/server/runner-chat.ts runnerJob) and no model ever sees it. Checked by what each kind needs (cloud/turns.ts
+ * memberStill), never by the bot's level or Use its computer, except a chat's own job (compactChat: Write on every bot of
+ * the chat). A runner from before the GitHub jobs reads its message, a note of Bops', and answers nothing; one from
+ * before CLOUD_ALL_MIN_VERSION is refused any other kind as it claims it (410, note "oldRunner").
+ */
+/** `coOwner`: with `role`, orgo-web said they're a co-owner (WsAccess.coOwner): the bot takes their yes as the owner's. A runner before CO_OWNER_MIN_VERSION ignores it. */
+export type TurnMember = { userId: string; email?: string; name: string; ref: string; joinedAt?: number; projectId?: string; computerUse?: boolean; role?: "admin"; coOwner?: true; job?: TurnJob };
+/**
+ * A job owed to a computer's runner, as a turn (TurnMember.job). An app's: its GitHub production (MemberGithubAct
+ * "githubLink" or "githubPull"), a deploy, a rollback, its settings, a domain (MemberAppAct's, done on the app's own
+ * computer), removing it (`repo`: its code in Ingot too), one of its sites, or a left over its computer has (`leftOver`:
+ * its Orgo project, by name, which Bops never deploys to), or what a co-owner does as the owner (CoOwnerAppAct). A chat's:
+ * compactChat, which has no app (jobApp null). Each runner from CLOUD_ALL_MIN_VERSION on knows every kind here, but for a
+ * co-owner's (CO_OWNER_MIN_VERSION: jobMinVersion); one it can't do yet it says so plainly and does nothing.
+ */
+export type TurnJob =
+  | { act: "githubLink" | "githubPull"; app: string }
+  | { act: "deploy"; app: string; site?: string; at?: string; env?: "prod" }
+  | { act: "rollback"; app: string; deployment: string; site?: string; env?: "prod" }
+  | { act: "settings"; app: string; site?: string; port?: number; install?: string; build?: string; start?: string; health?: string }
+  | { act: "domain"; app: string; site?: string; zone: string; subdomain?: string }
+  | { act: "remove"; app: string; repo?: true }
+  | { act: "removeSite"; app: string; site: string }
+  | { act: "removeLeftOver"; app: string; leftOver: string }
+  | { act: "password"; app: string; site?: string; to: "new" | "on" | "off" }
+  | { act: "restore"; app: string; to: string }
+  | { act: "reapply"; app: string; site?: string }
+  | { act: "compactChat" };
+/** A job about an app (every kind but compactChat), as cloud/turns.ts takeAppJob owes it. */
+export type AppJob = Exclude<TurnJob, { act: "compactChat" }>;
+/** A GitHub job (the kinds runners from GITHUB_ACTS_MIN_VERSION on do). */
+export type GithubJob = Extract<TurnJob, { act: "githubLink" | "githubPull" }>;
+/** A job that takes an app, or some of it, off the web (an Admin's, and a Member's with the power to). */
+export type RemoveJob = Extract<TurnJob, { act: "remove" | "removeSite" | "removeLeftOver" }>;
+/** A job an app's own computer does for a member's act in Your Apps (all but the GitHub kinds, which their own gates keep: SharedWsSlice.appJobs). */
+export type AppJobKind = Exclude<AppJob["act"], GithubJob["act"]>;
+export const APP_ACT_JOBS = ["deploy", "rollback", "settings", "domain", "remove", "removeSite", "removeLeftOver", "password", "restore", "reapply"] as const satisfies readonly AppJobKind[];
+/** Every kind of job that's about an app (all but compactChat). */
+export const APP_JOB_KINDS = ["githubLink", "githubPull", "deploy", "rollback", "settings", "domain", "remove", "removeSite", "removeLeftOver", "password", "restore", "reapply"] as const satisfies readonly AppJob["act"][];
+/** The least Bops a computer's runner must run to do a job of this kind. */
+export const jobMinVersion = (j: { act: string }): string => (isGithubJob(j) ? GITHUB_ACTS_MIN_VERSION : isCoOwnerAppAct(j) ? CO_OWNER_MIN_VERSION : CLOUD_ALL_MIN_VERSION);
+export const isGithubJob = (j: { act: string }): j is GithubJob => j.act === "githubLink" || j.act === "githubPull";
+export const isRemoveJob = (j: { act: string }): j is RemoveJob => j.act === "remove" || j.act === "removeSite" || j.act === "removeLeftOver";
+/** The app a job is about, or null for one that has none (compactChat). */
+export const jobApp = (j: TurnJob): string | null => ("app" in j && typeof j.app === "string" ? j.app : null);
 /**
  * POST /v1/runner/turns/<id>/claim, answered 200: the turn is this runner's until it stops beating. `now`: Bops Cloud's
  * clock, which the answer's times are taken from (a computer's own can lag after it wakes); `humanAt` the message's
  * time, which its rows come after. 409 another turn of the chat runs first, or it's taken; 410 it's over (refused now).
  */
-export type RunnerClaim = { ok: true; now: number; turn: { id: string; messageId: string; chatId: string; botId: string; humanAt: number; seq: number; member?: TurnMember } };
+/**
+ * `group`: a group's turn (cloud/turns.ts groupComputer): every bot of its chat works on this computer, and it answers as
+ * the group does (lib/server/chat.ts groupTurn), its bots' rows carrying the turn. Only a runner at CLOUD_ALL_MIN_VERSION
+ * claims one (an older one: 410, the note "old").
+ */
+export type RunnerClaim = { ok: true; now: number; turn: { id: string; messageId: string; chatId: string; botId: string; humanAt: number; seq: number; member?: TurnMember; group?: true } };
 /** POST /v1/runner/turns/<id>/beat: still running, every 30 seconds; `tools` once it did something that can't be done twice. 409: it isn't this runner's any more (stop). */
 export type RunnerBeat = { phase: "model" | "tools" };
-/** POST /v1/runner/turns/<id>/done: how it ended. paused: waiting for an OK (`approvalId`); `react`: its tapback on the message (only Bops Cloud writes on a person's row). */
-export type RunnerDone = { state: "done" | "paused" | "failed"; approvalId?: string; note?: string; react?: string };
+/**
+ * POST /v1/runner/turns/<id>/done: how it ended. paused: waiting for an OK (`approvalId`); `react`: its tapback on the
+ * message (only Bops Cloud writes on a person's row). `job`: a job turn's (TurnMember.job) result, done or why not, in
+ * words, which Bops Cloud keeps on the app (SharedApp.acts); a job turn done without it went to a runner from before.
+ * `removed`: a remove job took the app ("app") or its site ("site") off the web, for Bops Cloud to drop from the state.
+ * `reacts`: a group's turn's tapbacks on the message, one per bot (at most 8), each a bot of the chat on this computer.
+ * `domain`: the domain a domain job pointed, by name, which Bops Cloud keeps on the act row when it's a bare hostname.
+ */
+export type RunnerDone = {
+  state: "done" | "paused" | "failed";
+  approvalId?: string;
+  note?: string;
+  react?: string;
+  reacts?: { botId: string; type: string }[];
+  job?: { ok: boolean; said: string; removed?: "app" | "site"; domain?: string };
+};
 /**
  * POST /v1/runner/turns/<id>/resume {approvalId}: a turn paused for an OK goes on once the OK is answered, only for that
  * request (the one its pause named), only on the runner that paused it, and only while whoever said the message still
@@ -1022,6 +1640,131 @@ export type RunnerResume = { ok: true; now: number; humanAt: number };
 export const TURN_LEASE_MS = 90_000;
 /** How often a runner beats. */
 export const TURN_BEAT_MS = 30_000;
+/**
+ * Where a runner marks each reply it's answering: a file named for the turn, made before it's claimed (or resumed),
+ * touched at each beat and removed once its end is said to Bops Cloud (lib/server/runner-chat.ts). An upgrade of that
+ * runner (lib/server/runner-install.ts) waits while one was touched in the last 2 minutes: restarting it would cut the
+ * reply off ("stopped partway"). One a runner left behind when it died goes stale in 2 minutes.
+ */
+export const RUNNER_TURNS_DIR = "/var/run/bops/turns";
+/**
+ * Set by an upgrade (lib/server/runner-install.ts installScript) just before it looks at the marks a last time and
+ * swaps the runner's files: from then on the runner claims no new reply (Bops Cloud gives it again later). A reply marks
+ * itself before it looks here, so none starts unseen. One older than 5 minutes (an upgrade that died) is ignored.
+ */
+export const RUNNER_HOLD = "/var/run/bops/upgrading";
+/**
+ * Why a runner couldn't be set up on a computer (RunnerState.error), as lib/server/runner-install.ts writes it: someone
+ * else can use the computer's workspace and the computer has no identity of its own to run on (orgo-web's 409
+ * full_access_member, or its identity refused), or only the workspace's owner may set one up there (403 owner_only).
+ * Bops Cloud leaves such a record as it is (cloud/turns.ts recordRunner), and says the first plainly (NOTES sharedOff).
+ */
+export const RUNNER_FULL_ACCESS = "someone else can use this workspace";
+export const RUNNER_OWNER_ONLY = "only the workspace's owner can set a runner up there";
+/**
+ * Why a runner was stopped as it came up (lib/server/runner-install.ts, its health check): it listened beyond its own
+ * computer, or its computer couldn't say what it listens on. Bops Cloud leaves such a record as it is too, whatever
+ * connects after it (supervisord starts that runner again when its computer restarts): only the owner's Mac sets one up again.
+ */
+export const RUNNER_EXPOSED = "it listened beyond its own computer";
+export const RUNNER_LISTENS_UNKNOWN = "its computer can't say what it listens on";
+/**
+ * The failures (RunnerState.error, word for word as lib/server/runner-install.ts writes them) that a runner connecting
+ * since outlives: its computer didn't answer, it stopped there or didn't answer there, Orgo or its files didn't get it set
+ * up. The only ones Bops Cloud marks running again once a runner of a signed release connects after them (cloud/turns.ts
+ * cloudRecord). Every other stays as it is until the owner's Mac looks again: the four above, a runner that couldn't sign
+ * in (lib/types.ts RUNNER_NO_SIGN_IN), and any failure not named here (scripts/test-runner-install.mjs checks that each
+ * one the Mac writes is one or the other). "It didn't answer on its computer" is here though that health check never got
+ * as far as what the runner listens on (it asks only once 127.0.0.1 answers): one revived from it is no more checked for
+ * that than a runner that connects with no record (cloudRecord says so).
+ */
+export const RUNNER_FAILED_PASSING: ReadonlySet<string> = new Set([
+  "it stopped on its computer",
+  "its computer didn't answer",
+  "it didn't answer on its computer",
+  "its computer can't keep a runner going (no supervisord)",
+  "Orgo or Bops Cloud runs on this Mac, which the computer can't reach",
+  "no server bundle",
+  "the server bundle is damaged",
+  "Orgo didn't take its files",
+  "its files didn't upload",
+  "its files didn't reach its computer",
+  "its files weren't on its computer",
+  "its files couldn't be put in place",
+  "Orgo can't set up a runner on it yet",
+  "a runner needs a Linux computer",
+  "Orgo didn't give its computer its key",
+]);
+
+/* ---------------- Runners that set up and update themselves (CLOUD_SELF_MIN_VERSION) ---------------- */
+
+/**
+ * A signed release of the runner, as Orgo's release publishes it at bops.bot/download/runner/latest.json: that file is
+ * `{payload, sig, keyId}`, `payload` this object's exact JSON text, `sig` an ed25519 signature over its bytes (base64)
+ * made with the release key `keyId` (cloud/runner-release.ts RELEASE_KEYS, verifyRelease). `name` is the bundle's
+ * (bops-server-<version>-<buildId>.tgz, beside latest.json), `sha256` its hash (hex) and `size` its bytes (at most
+ * RELEASE_MAX_BYTES); `released` when it was signed (ISO 8601, UTC); `stateLevel` the STATE_LEVEL of the release's own
+ * cloud/protocol.ts, which Bops Cloud never updates a runner past the owner's last Mac's (bops.cloud_accounts.state_level).
+ */
+export type RunnerRelease = {
+  kind: "bops-runner";
+  version: string;
+  buildId: string;
+  name: string;
+  sha256: string;
+  size: number;
+  released: string;
+  stateLevel: number;
+};
+/** The largest runner bundle a signed release may name (RunnerRelease.size). */
+export const RELEASE_MAX_BYTES = 400 * 1024 * 1024;
+
+/** Why Bops Cloud answers a keeper as it does (KeeperAnswer.why), in the order it looks (cloud/runner-keeper.ts). */
+export type KeeperWhy =
+  | "ownerMac"
+  | "accountMac"
+  | "noRelease"
+  | "stale"
+  | "stopping"
+  | "someoneElse"
+  | "macBusy"
+  | "botsOnMac"
+  | "noBot"
+  | "manyWorkspaces"
+  | "notCloud"
+  | "notOnMap"
+  | "sharedKey"
+  | "macLevel"
+  | "upToDate"
+  | "off"
+  | "staffOnly"
+  | "halted"
+  | "claimed"
+  | "slots"
+  | "soak"
+  | "ok";
+/**
+ * POST /v1/runner/keeper: a computer's keeper (vm/bin/bops-runner-keeper.mjs, on the computer's own identity) asks
+ * whether it may set up or update the runner there, and says how the last time went. `keeper`: its own version.
+ * `runner`: the runner there (`up`: supervisord runs it), or none. `latest`: the newest signed release it read itself.
+ * `busy`: a reply is being answered there. `off`: when the owner's Mac took the runner off (epoch s). `key`: a line that
+ * sets ORGO_API_KEY is on the computer. `runsOn`: where Orgo says the account's bots work. `computer`: what orgo-web says
+ * of the computer (someone else can use it; it's a Bops computer), or null when it didn't say. `outcome`: the last
+ * thing it did, and to which version and build.
+ */
+export type KeeperAsk = {
+  keeper: string;
+  runner: { version: string; buildId: string; up: boolean } | null;
+  latest: { version: string; buildId: string } | null;
+  busy: boolean;
+  off?: number;
+  key: boolean;
+  runsOn: "cloud" | "mac" | null;
+  computer: { shared: boolean; bops: boolean } | null;
+  outcome?: { kind: "installed" | "updated" | "rolledBack" | "failed" | "busy" | "flapping" | "sharedKey"; version: string; buildId: string; why?: string };
+};
+/** Bops Cloud's answer to a keeper: what to do, why, and when to ask again (seconds). Never a place or a version to install. */
+export type KeeperAnswer = { do: "nothing" | "install" | "update"; why: KeeperWhy; retryS: number };
 
 /* ---------------- The bot's browser (cloud/browser.ts, lib/browser-relay.ts) ---------------- */
 
@@ -1031,11 +1774,16 @@ export const TURN_BEAT_MS = 30_000;
  * relays, never keeps. Bops Cloud lets watch, and take control, only the owner and a member with Write on that bot
  * and Use its computer (cloud/browser.ts mayUseBrowser, the check a member's computer chat turn goes by: turns.ts
  * memberStill). A person in control sends only these CDP methods, each with its parameters checked
- * (lib/browser-relay.ts cleanInput); anything else is refused, on the runner, whatever Bops Cloud let through.
+ * (lib/browser-relay.ts cleanInput); anything else is refused, on the runner, whatever Bops Cloud let through. The
+ * Target ones are the browser's tabs: a new tab at an http or https page, and a switch to or close of a tab the runner
+ * listed ("tabs"), done through Chrome's DevTools address on the computer, never a CDP session on the browser itself.
  */
-export const BROWSER_METHODS = ["Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText", "Page.navigate", "Page.reload", "Page.navigateToHistoryEntry"] as const;
+export const BROWSER_METHODS = ["Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText", "Page.navigate", "Page.reload", "Page.navigateToHistoryEntry", "Target.createTarget", "Target.activateTarget", "Target.closeTarget"] as const;
 export type BrowserMethod = (typeof BROWSER_METHODS)[number];
 export const isBrowserMethod = (v: unknown): v is BrowserMethod => typeof v === "string" && (BROWSER_METHODS as readonly string[]).includes(v);
+
+/** One of the browser's tabs, as the runner lists them (its DevTools target id, title and address), oldest first. */
+export type BrowserTab = { id: string; title: string; url: string };
 
 /** Someone watching or in control, as Bops Cloud vouches for them: their Orgo user id and the name others see. */
 export type BrowserPerson = { id: string; name: string };
@@ -1060,11 +1808,13 @@ export type BrowserActivity = { step: "browsing" | "idle"; waiting: boolean; sig
 
 /**
  * What Bops Cloud tells a runner on its socket (WS /v1/browser/runner): who watches each of its bots' browsers now
- * ("watch", the whole list each time; empty: nobody), and what a viewer asked ("take", "release", "input"). A take
+ * ("watch", the whole list each time; empty: nobody; `joined`: a stream just opened, maybe for someone already watching
+ * on another Mac or window, who sees the page at once as someone new does), and what a viewer asked ("take", "release",
+ * "input"). A take
  * by the owner (`over`) takes control from a member who has it; a member's never takes it from anyone.
  */
 export type BrowserToRunner =
-  | { t: "watch"; bot: string; viewers: BrowserPerson[] }
+  | { t: "watch"; bot: string; viewers: BrowserPerson[]; joined?: true }
   | { t: "take"; bot: string; who: BrowserPerson; over?: true }
   | { t: "release"; bot: string; who: BrowserPerson }
   | { t: "input"; bot: string; who: BrowserPerson; method: string; params: unknown };
@@ -1073,6 +1823,7 @@ export type BrowserToRunner =
 export type RunnerToBrowser =
   | { t: "frame"; bots: string[]; data: string; meta: BrowserFrameMeta }
   | { t: "page"; bots: string[]; url: string; title: string; back: number | null }
+  | { t: "tabs"; bots: string[]; tabs: BrowserTab[]; front: string | null }
   | { t: "control"; bots: string[]; by: BrowserPerson | null }
   | ({ t: "pointer"; bots: string[]; by: BrowserPerson | null } & BrowserPointer)
   | ({ t: "activity"; bots: string[] } & BrowserActivity)
@@ -1080,7 +1831,7 @@ export type RunnerToBrowser =
 
 /**
  * What a viewer's stream carries (GET /v1/browser/watch, server-sent events named for `t`): frames, the page's address and
- * title (`back`: the history entry Back goes to, null when there's none), who has control (`you`: the viewer does), a
+ * title (`back`: the history entry Back goes to, null when there's none), the browser's tabs and which is in front, who has control (`you`: the viewer does), a
  * pointer event on the page and who drove it (`you`: the viewer, whose own pointer is never drawn twice), what the bot
  * is doing with it ("activity"), an input of theirs refused and why (no `code`), or the stream itself, as they may no
  * longer watch (a `code`), and whether the bot's computer is connected at all ("computer"). `?only=activity`: a stream of
@@ -1089,6 +1840,7 @@ export type RunnerToBrowser =
 export type BrowserEvent =
   | { t: "frame"; data: string; meta: BrowserFrameMeta }
   | { t: "page"; url: string; title: string; back: number | null }
+  | { t: "tabs"; tabs: BrowserTab[]; front: string | null }
   | { t: "control"; by: BrowserPerson | null; you: boolean }
   | ({ t: "pointer"; by: BrowserPerson | null; you: boolean } & BrowserPointer)
   | ({ t: "activity" } & BrowserActivity)
@@ -1098,6 +1850,22 @@ export type BrowserEvent =
 /** POST /v1/browser/act: take control, hand it back, or (in control) one CDP input. `project`: a shared workspace's Orgo id; none for the caller's own bots. */
 export type BrowserAct = { bot: string; project?: string; act: "take" | "release" | "input"; method?: string; params?: unknown };
 
+/**
+ * WS /v1/browser/input?bot=<id>[&project=<Orgo workspace>]: the acts of one viewer's Bops for one bot, in order, on one
+ * socket (lib/server/browser-view.ts), each message a BrowserAct without `bot` and `project` (the address says them), at
+ * most 64 KiB. Checked as the watch stream is: at the upgrade (refused with mayUseBrowser's status), every ROLE_MS while
+ * open and at each write of the owner's state, and ended by orgo-web's notice; each act checked as POST /v1/browser/act
+ * checks it, then sent to the runner of that computer at that moment. Bops Cloud answers only what didn't go
+ * (BrowserInputReply), and pings it; each end pings the other, and one that doesn't answer by the next ping is taken for
+ * gone. Its refusals of the upgrade carry BROWSER_INPUT_HEADER, so a 404 without it is a Bops Cloud from before this socket.
+ */
+export const BROWSER_INPUT_PATH = "/v1/browser/input";
+export const BROWSER_INPUT_HEADER = "x-bops-browser-input";
+export type BrowserInputAct = Omit<BrowserAct, "bot" | "project">;
+export type BrowserInputReply = { t: "error"; code: string; why: string };
+
 /** Why Bops Cloud won't let someone watch a bot's browser (403, with the words to show them). */
 export const BROWSER_NEEDS_WRITE = "browser_needs_write";
 export const BROWSER_NEEDS_COMPUTER = "browser_needs_computer";
+/** The bot shares its computer with a bot that isn't the viewer's at Write (hidden from them, at Read, or another workspace's): its screens are theirs too. */
+export const BROWSER_SHARED_COMPUTER = "browser_shared_computer";

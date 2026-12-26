@@ -203,8 +203,9 @@ export function StatusIcon({ session: s, size = 13, dark, owner, member, okWait 
       <path d="M4 4l6 6M10 4l-6 6" fill="none" stroke="#9A9A98" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
   );
+  // The same words for a screen reader, so the state is never a glyph only.
   return (
-    <span data-tip={tip} className="flex shrink-0 items-center justify-center">
+    <span data-tip={tip} role="img" aria-label={tip} className="flex shrink-0 items-center justify-center">
       {icon}
     </span>
   );
@@ -212,17 +213,18 @@ export function StatusIcon({ session: s, size = 13, dark, owner, member, okWait 
 
 /**
  * One avatar for a chat: the bot, or two stacked bots for a group (the sidebar's rows and the chat's
- * header), each showing what it's doing as it does it, thinking over a reply in this chat.
+ * header), each showing what it's doing as it does it, thinking over a reply in this chat. The chat's
+ * header passes `life` and `listening` (Mascot's): the sidebar's rows stay calm.
  */
-export function ChatAvatar({ chat, bots, size = 44 }: { chat: Chat; bots: Bot[]; size?: number }) {
+export function ChatAvatar({ chat, bots, size = 44, life, listening }: { chat: Chat; bots: Bot[]; size?: number; life?: boolean; listening?: boolean }) {
   const members = chat.botIds.map((b) => bots.find((x) => x.id === b)).filter(Boolean) as Bot[];
-  if (chat.kind === "bot" && members[0]) return <Mascot botId={members[0].id} color={members[0].color} size={size} live chatId={chat.id} />;
+  if (chat.kind === "bot" && members[0]) return <Mascot botId={members[0].id} color={members[0].color} size={size} live chatId={chat.id} life={life} listening={listening} />;
   const small = Math.round(size * 0.68);
   return (
     <div className="relative shrink-0" style={{ width: size, height: size }}>
       {members.slice(0, 2).map((m, i) => (
         <div key={m.id} className="absolute" style={{ left: i * (size - small), top: i * (size - small) }}>
-          <Mascot botId={m.id} color={m.color} size={small} live chatId={chat.id} />
+          <Mascot botId={m.id} color={m.color} size={small} live chatId={chat.id} life={life} listening={listening} />
         </div>
       ))}
     </div>
@@ -356,6 +358,7 @@ export function AskInPlace({
   action,
   danger = false,
   busy = false,
+  disabled = false,
   error,
   focus = "action",
   compact = false,
@@ -370,6 +373,7 @@ export function AskInPlace({
   action: string;
   danger?: boolean;
   busy?: boolean;
+  disabled?: boolean;
   error?: string | null;
   focus?: "action" | "cancel";
   compact?: boolean;
@@ -422,7 +426,7 @@ export function AskInPlace({
         <button ref={cancel} type="button" disabled={busy} onClick={onCancel} className={`${pill} bg-white shadow-[0_0_0_1px_var(--h-e6e6e3)] hover:bg-[color:var(--hb-fcfcfb)]`}>
           {cancelLabel}
         </button>
-        <button ref={first} type="button" disabled={busy} onClick={onConfirm} className={`${pill} flex min-w-[72px] items-center justify-center text-[color:var(--bops-on-fill)] ${danger ? "bg-[color:var(--hb-b42318)]" : "bg-[color:var(--hb-0a0a0a)]"}`}>
+        <button ref={first} type="button" disabled={busy || disabled} onClick={onConfirm} className={`${pill} flex min-w-[72px] items-center justify-center text-[color:var(--bops-on-fill)] ${danger ? "bg-[color:var(--hb-b42318)]" : "bg-[color:var(--hb-0a0a0a)]"}`}>
           {busy ? <Spinner size={12} color="#FFFFFF" /> : action}
         </button>
       </div>

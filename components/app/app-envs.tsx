@@ -1,13 +1,19 @@
 "use client";
 
+import { MoreHorizontal } from "lucide-react";
+import { statusForApp } from "@/lib/app-review";
+import type { AppCommit } from "@/lib/hosted-apps";
+import { AppPassword, AppReview } from "./app-review";
+import { appIcon } from "./app-controls";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { allLocals, localWords, type AppDeploy, type AppEnv, type HostedApp, type HostedAppsAnswer, type HostedSite, type LocalAnswer, type LocalSite, type PreviewSite, type SiteDomain } from "@/lib/hosted-apps";
 import { readSettings, Variables } from "./app-settings";
 import { useComputerWords } from "./computer-words";
-import { act, deploying, isSending, OpenHostedApp, PROBLEM, PULSE, short, UrlLink, useSending } from "./hosted-apps";
+import { AppEnvCtx, act, deploying, isSending, OpenHostedApp, PROBLEM, PULSE, roomWhy, short, UrlLink, useSending } from "./hosted-apps";
 import { useDismiss } from "./new-thread";
 import { OpenPreview } from "./panel-tabs";
-import { PasswordBeside } from "./preview-password";
+import { PasswordBeside, usePreviewPassword } from "./preview-password";
+import { GithubForm, ghFormOf, ghMirrorOf, NO_GH_FORM, type GhForm } from "./github-form";
 import { InlineConfirm, undash } from "./side-group";
 import { post } from "./ui";
 
@@ -147,22 +153,35 @@ export const canPublish = (x: { domains?: SiteDomain[]; serving: string | null; 
  * Why Deploy (to the Preview) or Publish can't be pressed now (undefined: it can). Publish needs the Preview to
  * serve something Published doesn't already, and a domain (or a Published that was live before).
  */
-export function whyNotEnv(answer: Pick<HostedAppsAnswer, "enabled" | "why">, a: HostedApp, env: "preview" | "prod", sites: (HostedSite | HostedApp)[]): string | undefined {
+export function whyNotEnv(answer: Pick<HostedAppsAnswer, "enabled" | "why" | "room">, a: HostedApp, env: "preview" | "prod", sites: (HostedSite | HostedApp)[]): string | undefined {
   if (!answer.enabled) return answer.why || "Deploying isn't open here.";
   if (isSending(a.name)) return "A deploy is being sent. Wait for it.";
   const previews = sites.map((x) => x.preview);
   if (env === "preview") {
     if (!a.head) return "Nothing is committed yet.";
     if (previews.some((x) => x && deploying(x))) return "The preview is deploying. Wait for it to finish.";
-    return undefined;
+    // A first deploy its computer has no room for (its Published and Preview made then): said before it's pressed.
+    return roomWhy(answer, a, sites);
   }
   if (a.hosting?.lost) return "Its computer is gone. Deploy a preview to give it a new home.";
+  // Production on GitHub (AppHosting.github): Publish pushes what the Preview serves there, linked first.
+  const gh = a.hosting?.github;
+  if (gh) {
+    if (!a.preview?.serving) return "The preview isn't live yet. Deploy a preview first.";
+    if (!gh.last) return "Link it to GitHub first: open Technical details, then the menu on the Published line.";
+    // (Whether GitHub has this preview already is the server's to say: Publish then sends nothing.)
+    return undefined;
+  }
   if (sites.some((x) => deploying(x))) return "It's publishing. Wait for it to finish.";
   if (!previews.some((x) => x?.serving)) return "The preview isn't live yet. Deploy a preview first.";
   if (sites.every((x) => !x.preview?.serving || x.preview.serving === x.serving)) return "What's published is the preview already.";
   if (!sites.some((x) => x.preview?.serving && canPublish(x))) return "Connect a domain first. Published sites live only on their own domain.";
-  return undefined;
+  // A first Publish that makes its Published project, where its computer has no room for one.
+  return roomWhy(answer, a, sites, true);
 }
+
+/* Where its production is on GitHub, as a form: components/app/github-form.tsx (a shared workspace's Your Apps has it too). */
+export { ghMirrorOf } from "./github-form";
 
 /** One line: its environment, state, where it is and what it serves; a Local's of a bot's copy (`bot`), with whose it is (`who`). */
 type Line = { env: AppEnv; state: EnvState; where: ReactNode; at: string | null; bot?: string; who?: string };
@@ -185,9 +204,15 @@ export function AppEnvs({
   onPick,
   onDomain,
   compact,
+  commits = [],
+  history,
+  historyOpen = false,
 }: {
+  historyOpen?: boolean;
+  commits?: AppCommit[];
+  history?: ReactNode;
   ws: string;
-  answer: Pick<HostedAppsAnswer, "enabled" | "why">;
+  answer: Pick<HostedAppsAnswer, "enabled" | "why" | "room">;
   app: HostedApp;
   /** The site it's about, of an app with more (none: the app's own, or all of them on the Apps page). */
   site?: string;
@@ -224,10 +249,10 @@ export function AppEnvs({
     if (r.app) onChanged(r.app);
     if (r.error) setError(undash(r.error));
     if (r.said) setSaid(undash(r.said));
+    return !r.error;
   };
   const deploy = () => run("preview", () => act(app.name, { ws, action: "deploy", env: "preview", ...(site ? { site } : {}) }));
-  const promote = () => {
-    const at = app.preview?.serving;
+  const promote = (at = app.preview?.serving) => {
     return run("promote", () => act(app.name, site && at ? { ws, action: "promote", site, at } : !many && at ? { ws, action: "promote", site: app.name, at } : { ws, action: "promote" }));
   };
   /** Apply variables: Published's own changeset built again, with its variables as they are now. */
@@ -287,6 +312,28 @@ export function AppEnvs({
     setBack(d ? { d } : "none");
   };
   const rollback = (d: AppDeploy) => run("rollback", () => act(app.name, { ws, action: "rollback", deployment: d.id, ...(site ? { site } : {}) }));
+  // Production on GitHub (lib/server/github-mirror.ts): where it is (the form while it's being set), linking it, or off.
+  const [ghForm, setGhForm] = useState<GhForm | null>(null);
+  const githubSet = (v: GhForm | null) => {
+    setMenu(false);
+    return run("github", async () => {
+      const r = await act(app.name, { ws, action: "github", github: v ? ghMirrorOf(v) : null });
+      if (r.app) setGhForm(null);
+      return r.app ? { ...r, said: v ? "Saved. Link it to GitHub next, from the menu on the Published line in Technical details." : "Publish deploys on Orgo again." } : r;
+    });
+  };
+  // GitHub's changes into Ingot, GitHub's version winning where both changed a file (what Publish's conflict says to do).
+  const githubPull = () => {
+    setMenu(false);
+    return run("github", () => act(app.name, { ws, action: "githubPull" }));
+  };
+  const githubLink = () => {
+    setMenu(false);
+    return run("github", async () => {
+      const r = await act(app.name, { ws, action: "githubLink" });
+      return r.app ? { ...r, said: "Linked. From now on Publish pushes only what changed since, and brings in what changed on GitHub first." } : r;
+    });
+  };
   // Its computer gone: the Preview's and Published's projects went with it.
   const lost: EnvState | null = app.hosting?.lost ? { word: "Needs a new home", dot: DOTS.off, tip: "Its computer is gone, and its projects with it. Deploy a preview to give it a new home." } : null;
   const previewOf = (x: { preview?: PreviewSite }) => x.preview;
@@ -327,7 +374,13 @@ export function AppEnvs({
   const pending = shownSites.flatMap((x) => x.domains ?? []).find((d) => d.status === "pending" || d.status === "verifying");
   const noDomain = !shownSites.some((x) => hasDomain(x));
   const neverLive = !shownSites.some((x) => everLive(x));
-  const prodState: EnvState = lost ?? (noDomain && neverLive ? { word: "Not published", dot: DOTS.off } : (() => {
+  const gh = app.hosting?.github;
+  const ghWhere = gh ? `GitHub ${gh.repo} ${gh.branch}${gh.path ? `, ${gh.path}/` : ""}${gh.last ? `, at ${gh.last.sha.slice(0, 7)}` : ", not linked yet"}` : "";
+  const prodState: EnvState = gh
+    ? gh.last
+      ? { word: "On GitHub", dot: DOTS.on, tip: `Publish pushes what the Preview serves to ${gh.repo} ${gh.branch}, where its own workflow deploys it.` }
+      : { word: "Not linked", dot: DOTS.off, tip: "Link it to GitHub from the menu on this line." }
+    : lost ?? (noDomain && neverLive ? { word: "Not published", dot: DOTS.off } : (() => {
     const st = many && !site ? allSites(sites) : deployState(app);
     return st.word === "Not deployed yet" ? { ...st, word: "Not published" } : st;
   })());
@@ -363,8 +416,8 @@ export function AppEnvs({
     {
       env: "prod",
       state: prodState,
-      where: domain ? <UrlLink url={domain} /> : pending ? quiet(`${pending.domain}, waiting for DNS`) : quiet(noDomain && !neverLive ? "Live, no domain yet" : "No domain yet"),
-      at: app.serving,
+      where: gh ? quiet(ghWhere) : domain ? <UrlLink url={domain} /> : pending ? quiet(`${pending.domain}, waiting for DNS`) : quiet(noDomain && !neverLive ? "Live, no domain yet" : "No domain yet"),
+      at: gh ? (gh.last?.ingot ?? null) : app.serving,
     },
   ];
   const actions = (env: AppEnv, bot?: string) => {
@@ -375,30 +428,46 @@ export function AppEnvs({
       const k = bot ? `:${bot}` : "";
       return up ? (
         <>
-          <Btn tag="local-open" label="Open preview" doing="Opening…" busy={busy === `local:open${k}`} why={why} onClick={() => void preview(bot)} />
+          <Btn tag="local-open" label="Open working copy" doing="Opening…" busy={busy === `local:open${k}`} why={why} onClick={() => void preview(bot)} />
           <Btn tag="local-stop" label="Stop" doing="Stopping…" busy={busy === `local:stop${k}`} why={why} onClick={() => void localDo("stop", bot)} />
         </>
       ) : (
         <Btn tag="local-start" label="Start" doing="Starting…" busy={busy === `local:start${k}`} why={why} onClick={() => void localDo("start", bot)} />
       );
     }
-    if (env === "preview") return <Btn tag="deploy" label="Deploy" doing="Deploying…" busy={busy === "preview"} why={whyNotEnv(answer, app, "preview", sites)} onClick={() => void deploy()} />;
+    if (env === "preview") return <Btn tag="deploy" label="Update preview" doing="Deploying…" busy={busy === "preview"} why={whyNotEnv(answer, app, "preview", sites)} onClick={() => void deploy()} />;
     // No domain and never live: connecting one comes first (Published lives on its domain only).
-    if (!lost && noDomain && neverLive && answer.enabled)
+    if (!gh && !lost && noDomain && neverLive && answer.enabled)
       return <Btn tag="connect-domain" dark label="Connect a domain" onClick={domainFlow} />;
     return (
       <>
-        <Btn tag="promote" dark label="Publish" doing="Publishing…" busy={busy === "promote" || busy === "reapply"} why={whyNotEnv(answer, app, "prod", sites)} onClick={() => void promote()} />
         <div ref={menuBox} className="relative flex shrink-0" onClick={(e) => e.stopPropagation()}>
           <button data-prod-menu aria-label="More for Published" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)} className="flex size-6 items-center justify-center rounded-md text-[color:var(--ht-6b6b6b)] hover:bg-[color:var(--bops-tint)]/[0.05] hover:text-ink">
-            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden>
-              <circle cx="2.5" cy="6" r="1.1" fill="currentColor" />
-              <circle cx="6" cy="6" r="1.1" fill="currentColor" />
-              <circle cx="9.5" cy="6" r="1.1" fill="currentColor" />
-            </svg>
+<MoreHorizontal {...appIcon}/>
           </button>
-          {menu && (
+          {menu && gh && (
+            <div role="menu" aria-label="Published" className="absolute right-0 top-[calc(100%+4px)] z-20 flex min-w-[200px] flex-col rounded-[12px] bg-white p-1 shadow-[0_0_0_1px_var(--h-0000000f),0_12px_32px_-12px_var(--h-00000040)]">
+              <button data-gh-link role="menuitem" onClick={() => void githubLink()} className="rounded-lg px-2.5 py-1.5 text-left text-[12.5px] leading-4 text-ink hover:bg-[color:var(--hb-f6f6f4)]">
+                {gh.last ? "Link to GitHub again, as it is now" : "Link to GitHub, as it is now"}
+              </button>
+              {gh.last && (
+                <button data-gh-pull role="menuitem" onClick={() => void githubPull()} className="rounded-lg px-2.5 py-1.5 text-left text-[12.5px] leading-4 text-ink hover:bg-[color:var(--hb-f6f6f4)]">
+                  Bring in GitHub&apos;s changes
+                </button>
+              )}
+              <button data-gh-edit role="menuitem" onClick={() => (setMenu(false), setGhForm(ghFormOf(gh)))} className="rounded-lg px-2.5 py-1.5 text-left text-[12.5px] leading-4 text-ink hover:bg-[color:var(--hb-f6f6f4)]">
+                GitHub settings
+              </button>
+              <button data-gh-off role="menuitem" onClick={() => void githubSet(null)} className="rounded-lg px-2.5 py-1.5 text-left text-[12.5px] leading-4 text-ink hover:bg-[color:var(--hb-f6f6f4)]">
+                Publish on Orgo instead
+              </button>
+            </div>
+          )}
+          {menu && !gh && (
             <div role="menu" aria-label="Published" className="absolute right-0 top-[calc(100%+4px)] z-20 flex min-w-[180px] flex-col rounded-[12px] bg-white p-1 shadow-[0_0_0_1px_var(--h-0000000f),0_12px_32px_-12px_var(--h-00000040)]">
+              <button data-gh-start role="menuitem" onClick={() => (setMenu(false), setGhForm({ ...NO_GH_FORM }))} className="rounded-lg px-2.5 py-1.5 text-left text-[12.5px] leading-4 text-ink hover:bg-[color:var(--hb-f6f6f4)]">
+                Publish to GitHub instead
+              </button>
               <button data-rollback role="menuitem" disabled={!app.serving} onClick={() => void rollbackAsk()} className="rounded-lg px-2.5 py-1.5 text-left text-[12.5px] leading-4 text-ink hover:bg-[color:var(--hb-f6f6f4)] disabled:text-[color:var(--ht-9a9a98)]">
                 Roll back
               </button>
@@ -416,7 +485,7 @@ export function AppEnvs({
   };
   // Lines named for their bots (more bots work on it): a wider column for the names, so the states line up.
   const named = lines.some((l) => l.who);
-  return (
+  const advanced = (
     // (Its lines read the width they have, not the window's: the Apps page's, or its tab's in a panel. Its menu open, it's over the lines after it.)
     <div data-app-envs className={`@container flex flex-col ${compact ? "" : "gap-0.5"} ${menu ? "relative z-10" : ""}`}>
       {!compact && <span className="pb-1 text-[12px] font-semibold leading-4 text-[color:var(--ht-6b6b6b)]">Local, Preview and Published</span>}
@@ -435,7 +504,7 @@ export function AppEnvs({
             >
               {/* Its place: its dot, its name, and whose it is (Local · Nova). Wide, a column of its own; narrow, what's left of the first line. */}
               <span data-app-env-place className={`flex min-w-0 flex-1 items-center gap-2 @2xl:flex-none ${named ? "@2xl:w-[134px]" : "@2xl:w-[84px]"}`}>
-                <span data-tip={l.state.tip ?? l.state.word} className={`size-1.5 shrink-0 rounded-full ${l.state.dot}`} />
+
                 <span className="flex min-w-0 items-center gap-1 text-[12.5px] leading-4 text-ink">
                   {onPick ? (
                     <button aria-pressed={isPicked} className={`shrink-0 whitespace-nowrap text-left ${isPicked ? "font-semibold" : "font-medium"}`}>
@@ -497,6 +566,7 @@ export function AppEnvs({
           )}
         </div>
       )}
+      {ghForm && <GithubForm form={ghForm} onChange={setGhForm} busy={busy === "github"} onSave={() => void githubSet(ghForm)} onCancel={() => setGhForm(null)} compact={compact} />}
       {error && (
         <span role="alert" className={`${PROBLEM} ${compact ? "pl-[26px]" : ""} whitespace-normal`}>
           {error}
@@ -506,6 +576,24 @@ export function AppEnvs({
       {busy === "rollback-read" && <span className={`text-[12px] leading-4 text-[color:var(--ht-9a9a98)] ${compact ? "pl-[26px]" : ""}`}>Reading its deploys…</span>}
     </div>
   );
+  const pass = usePreviewPassword(ws, app.name, site, app.preview);
+  const status = statusForApp(app, commits);
+  const publishTo = domain ?? pending?.domain ?? app.hosting?.url ?? "No domain yet";
+  const liveAt = gh ? gh.last?.ingot ?? null : app.serving;
+  return <><AppReview status={status} previewUrl={app.preview?.off ? null : app.preview?.url ?? null} liveUrl={domain} previewAt={app.preview?.serving ?? null} publishedAt={liveAt} versions={commits} github={!!gh}
+    publishLine={!gh && publishTo === "No domain yet" ? "Publishes this reviewed version on Orgo. No domain is connected yet." : !gh && pending && !shownSites.some(x => x.domains?.some(d => d.status === "active")) ? "Publishes this reviewed version on Orgo. Visitors will see it once the domain points here." : undefined}
+    destination={gh ? `${gh.repo} · ${gh.branch}${gh.path ? ` · ${gh.path}/` : ""}` : publishTo}
+    env={picked === "prod" ? "prod" : "preview"} onEnv={onPick} busy={!!busy}
+    password={pass.on ? <AppPassword password={pass.password} waiting={pass.waiting === "Reading…"} error={pass.error ?? pass.waiting}/> : undefined}
+    whyUpdate={whyNotEnv(answer, app, "preview", sites)} whyPublish={status.action === "connect-domain" ? undefined : whyNotEnv(answer, app, "prod", sites)}
+    roomNote={answer.enabled ? { update: roomWhy(answer, app, sites), publish: gh ? undefined : roomWhy(answer, app, sites, true) } : undefined}
+    onUpdate={() => void deploy()} onPublish={at => promote(at)} onDomain={domainFlow} history={history} historyOpen={historyOpen}
+    technical={<div data-technical-details className="flex flex-col gap-4 rounded-xl bg-desk p-4 text-[13px] leading-[18px]">
+      <dl className="grid grid-cols-[90px_minmax(0,1fr)] gap-x-3 gap-y-2"><dt className="text-pencil">Preview URL</dt><dd className="break-all">{app.preview?.url ?? "No preview yet"}</dd><dt className="text-pencil">Version</dt><dd className="break-all">{app.preview?.serving ?? "None"}</dd><dt className="text-pencil">Publish to</dt><dd className="break-all">{gh ? ghWhere : publishTo}</dd></dl>
+      <p className="text-pencil">Local is the bot&apos;s working copy. Update preview creates the separate copy you review.</p>
+      {advanced}
+      <AppEnvCtx.Provider value="local"><LocalSection ws={ws} app={app} site={site} local={local} onLocal={onLocal}/></AppEnvCtx.Provider>
+    </div>}/>{error && <span role="alert" className={PROBLEM}>{error}</span>}{said && <span role="status" className="text-[13px] text-pencil">{said}</span>}</>;
 }
 
 const HEAD = "pb-1 text-[12px] font-semibold leading-4 text-[color:var(--ht-6b6b6b)]";
@@ -581,7 +669,6 @@ export function LocalSection({ ws, app, site, local, onLocal }: { ws: string; ap
         <span className={HEAD}>Local</span>
         <span className={HINT}>{`Runs its working folder with hot reload, at ${at ? `localhost:${at}` : "a localhost address of its own"} here and on its computer.`}</span>
         <div className="flex min-h-8 items-center gap-2">
-          <span className={`size-1.5 shrink-0 rounded-full ${s.dot}`} />
           <span data-local-state className="text-[12.5px] leading-4 text-ink">
             {s.word}
           </span>

@@ -20,6 +20,7 @@ export function Segmented<V extends string>({
   disabled,
   as = "radios",
   name,
+  off,
 }: {
   title: string;
   hint?: string;
@@ -30,6 +31,8 @@ export function Segmented<V extends string>({
   as?: "radios" | "buttons";
   /** Each choice's accessible name, for `as="buttons"`: by default its label and the title, "Normal speed". */
   name?: (label: string) => string;
+  /** Choices that can't be picked now (the hint says why), the rest as they are. */
+  off?: readonly V[];
 }) {
   const group = useRef<HTMLDivElement>(null);
   const buttons = as === "buttons";
@@ -54,7 +57,7 @@ export function Segmented<V extends string>({
             key={v}
             type="button"
             {...(buttons ? { "aria-pressed": value === v, "aria-label": nameOf(label) } : { role: "radio", "aria-checked": value === v })}
-            disabled={disabled}
+            disabled={disabled || (!!off?.includes(v) && value !== v)}
             onClick={() => value !== v && onPick(v)}
             onKeyDown={buttons ? (e) => arrows(e, i) : undefined}
             className={`rounded-full px-2.5 py-1 text-[12px] leading-4 disabled:opacity-60 ${buttons ? "outline-none focus-visible:shadow-[0_0_0_1.5px_var(--h-0a0a0a)]" : ""} ${value === v ? "bg-white text-ink shadow-[0_0_0_1px_var(--h-0000000f)]" : "text-[color:var(--ht-6b6b6b)] hover:text-ink"}`}

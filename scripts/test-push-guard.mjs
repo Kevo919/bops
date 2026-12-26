@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 
 const rootPath = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
@@ -36,7 +36,8 @@ mkdirSync(join(secrets, "docs"), { recursive: true });
 writeFileSync(join(secrets, "docs/private-patterns.txt"), `# made up for the test\n${PATTERN}\n\\b${PERSON}\\b\n`);
 writeFileSync(join(secrets, "docs/public-allowed.txt"), `# made up for the test\nthanks to Quorvex Labs\n`);
 
-const env = { ...process.env, BOPS_SECRETS: secrets, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Ava Lin", GIT_AUTHOR_EMAIL: "ava@example.test", GIT_COMMITTER_NAME: "Ava Lin", GIT_COMMITTER_EMAIL: "ava@example.test" };
+// A machine-wide core.hooksPath (an installed tool set one here between runs) must not move this suite's hook.
+const env = { ...process.env, BOPS_SECRETS: secrets, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: ".git/hooks", GIT_AUTHOR_NAME: "Ava Lin", GIT_AUTHOR_EMAIL: "ava@example.test", GIT_COMMITTER_NAME: "Ava Lin", GIT_COMMITTER_EMAIL: "ava@example.test" };
 for (const k of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR)$/.test(k)) delete env[k];
 const git = (args, { input, extra = {} } = {}) => execFileSync("git", args, { cwd: clone, env: { ...env, ...extra }, input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
 
@@ -77,7 +78,9 @@ try {
   };
   /** The hook as git runs it before a push of `sha` to `url` (remote `remote`): its exit code and what it said. */
   const push = (sha, { url = "https://github.com/OrgoAI/bops.git", remote = "origin", ref = "refs/heads/feature", cwd = clone, run = hook, extra = {} } = {}) => {
-    const r = spawnSync(run, [remote, url], { cwd, env: { ...env, ...extra }, input: `${ref} ${sha} ${ref} ${"0".repeat(40)}\n`, encoding: "utf8" });
+    // Windows can't exec a shebang script directly; git runs hooks through its own shell, so the test does too.
+    const win = process.platform === "win32";
+    const r = spawnSync(win ? "bash" : run, win ? [run, remote, url] : [remote, url], { cwd, env: { ...env, ...extra }, input: `${ref} ${sha} ${ref} ${"0".repeat(40)}\n`, encoding: "utf8" });
     return { code: r.status, said: `${r.stdout}${r.stderr}` };
   };
   const short = (sha) => git(["rev-parse", "--short", sha]);
@@ -301,8 +304,10 @@ try {
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "ssh"), `#!/bin/sh\n[ "$1" = -G ] || exit 255\ncase "$2" in github-orgo) echo "hostname ssh.github.com" ;; gitlab-work) echo "hostname gitlab.example.test" ;; *) echo "hostname $2" ;; esac\n`);
     chmodSync(join(bin, "ssh"), 0o755);
-    const extra = { PATH: `${bin}:${process.env.PATH}` };
-    for (const url of ["git@github-orgo:OrgoAI/bops.git", "ssh://git@ssh.github.com:443/OrgoAI/bops.git", "ssh://git@github.com/OrgoAI/bops", "https://x:y@GitHub.com:443/orgoai/BOPS.git/", "git@github.com:ava-lin/bops.git", "https://github.com/OrgoAI/bops-oss"])
+    const extra = { PATH: `${bin}${delimiter}${process.env.PATH}` };
+    // (On Windows git's own ssh comes first on the hook's PATH, so the stand-in can't say where an alias goes.)
+    const windows = process.platform === "win32";
+    for (const url of [...(windows ? [] : ["git@github-orgo:OrgoAI/bops.git"]), "ssh://git@ssh.github.com:443/OrgoAI/bops.git", "ssh://git@github.com/OrgoAI/bops", "https://x:y@GitHub.com:443/orgoai/BOPS.git/", "git@github.com:ava-lin/bops.git", "https://github.com/OrgoAI/bops-oss"])
       refused(push(priv, { url, extra }), priv);
     for (const url of ["git@gitlab-work:OrgoAI/bops.git", "git@github.com:OrgoAI/bops-secrets.git", "https://gitlab.example.test/OrgoAI/bops.git", "/tmp/OrgoAI/bops"]) assert.equal(push(priv, { url, extra }).code, 0, url);
   });

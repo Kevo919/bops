@@ -1,7 +1,7 @@
 import { execFile, spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 /**
  * Starting a bot's Chrome (local.ts ensureChrome), with what went wrong kept when it doesn't start: whether
@@ -194,7 +194,7 @@ export async function killTree(
   if (!pid) return;
   if ((o.platform ?? process.platform) === "win32") {
     const run = o.run ?? ((cmd, args, cb) => void execFile(cmd, args, { windowsHide: true, timeout: 10_000 }, (e) => cb(e)));
-    await new Promise<void>((r) => run("taskkill", ["/PID", String(pid), "/T", "/F"], () => r()));
+    await new Promise<void>((r) => run(win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], () => r()));
     return;
   }
   const signal = (sig: NodeJS.Signals | 0) => {

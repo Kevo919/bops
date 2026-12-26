@@ -29,9 +29,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+
+/** What the bot's computer would run its scripts with: Git's own on Windows. */
+const BASH = process.platform === "win32" ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe") : "/bin/bash";
 
 for (const k of Object.keys(process.env)) if (/^(BOPS|OPENAI|AGENTPHONE|AGENTMAIL|HONCHO|COMPOSIO|TYPESAFE|TWILIO|ORGO|CODEX|TAILSCALE)_/.test(k)) delete process.env[k];
 process.env.BOPS_DEVICE_SEED = "test-computer-task";
@@ -300,6 +303,11 @@ assert.match(ladder, /Your tools, quickest first\. For each step, use the quicke
 // The screen for what needs seeing, and after two scripts that missed; never "pixels last".
 assert.match(ladder, /Use the screen when you need to see: menus, pop-ups, account and channel switchers, .*When two page scripts haven't got a step done, do that step on the screen\./);
 assert.ok(!/not pixels|Go further down the list only/.test(ladder + asked[0].tools.find((t) => t.name === "page_script").description), "the screen isn't the last resort");
+// It says how to use tabs and files: list and switch tabs, close its own, downloads land in Downloads, a file goes into a page by path.
+const pageTool = asked[0].tools.find((t) => t.name === "page_script").description;
+assert.match(pageTool, /context\.pages\(\) lists the tabs.*bringToFront\(\).*Close tabs you opened/);
+assert.match(pageTool, /A file the page downloads is saved to ~\/Downloads.*waitForEvent\('download'\).*setInputFiles\(/);
+assert.match(pageTool, /await sideBySide\(a, b\): a in a window on the left half of the screen, b \(a page, or an address to open\) on the right half/);
 assert.match(ladder, /To look things up or read, don't use the screen: search, and read pages as text\./);
 assert.ok(!/in the open|the way a capable person/.test(ladder), "nothing tells it to do everything on the screen");
 assert.match(asked[0].tools.find((t) => t.name === "run_command").description, /and to fetch a page or an API \(curl\)\. Don't use it to sign in to or act on websites or apps/);
@@ -329,7 +337,7 @@ const log = join(scratch, "xdotool.log");
 writeFileSync(join(bin, "xdotool"), `#!/bin/sh\nnode -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify({ display: process.env.DISPLAY, args: process.argv.slice(2) }) + "\\n")' ${JSON.stringify(log)} "$@"\n`, { mode: 0o755 });
 const run = join(scratch, "run");
 mkdirSync(run);
-execFileSync("/bin/bash", ["-c", script.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: ["ignore", "ignore", "ignore"] });
+execFileSync(BASH, ["-c", script.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: ["ignore", "ignore", "ignore"] });
 const xdo = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 assert.ok(xdo.every((x) => x.display === `:${display}`));
 assert.deepEqual(
@@ -366,7 +374,11 @@ answers.push(
 const pageRuns = [];
 onPage = (c) => {
   pageRuns.push(c);
-  if (pageRuns.length === 1) return { output: 'npm noise\n@@bops-page@@{"ok":true,"value":"[\\n \\"Basic $8\\"\\n]","url":"https://example.com/pricing"}\n', exit_code: 0 };
+  if (pageRuns.length === 1)
+    return {
+      output: `npm noise\n@@bops-page@@${JSON.stringify({ ok: true, value: '[\n "Basic $8"\n]', url: "https://example.com/pricing", downloads: ["/root/Downloads/pricing.pdf"], unsaved: ["big.zip: Download failed"], tabs: [{ title: "Pricing", url: "https://example.com/pricing", front: true }, { title: "Canva", url: "https://www.canva.com/", front: false }] })}\n`,
+      exit_code: 0,
+    };
   if (pageRuns.length === 2) return { output: '@@bops-page@@{"ok":false,"error":"locator.click: Timeout 30000ms exceeded.","url":"https://example.com/pricing"}\n', exit_code: 0 };
   return { output: "node: not found", exit_code: 127 };
 };
@@ -381,7 +393,11 @@ assert.ok(pageRuns[0].includes(`/root/.bops/activity/${pageDisplay}`), "the scre
 assert.match(pageRuns[1], / 60 \/tmp\/bops-page-/, "60 seconds when it didn't say");
 // What came back: the value and the page it ended on; a failure as the runner said it; no marker, what the computer said.
 const pageOut = (call) => asked.find((b) => b.input?.some((i) => i.call_id === call)).input.find((i) => i.call_id === call).output;
-assert.equal(pageOut("call_p1"), '[\n "Basic $8"\n]\n\n(Now on https://example.com/pricing)');
+// With its receipt: where each download was saved (or why it wasn't), and the tabs once there are two or more.
+assert.equal(
+  pageOut("call_p1"),
+  '[\n "Basic $8"\n]\n\nSaved a download to /root/Downloads/pricing.pdf. A download wasn\'t saved (big.zip: Download failed). Tabs open: "Pricing" https://example.com/pricing (in front), "Canva" https://www.canva.com/.\n\n(Now on https://example.com/pricing)',
+);
 // A script that failed comes back with the screen, at full size, as OpenAI's code-execution harness sends it;
 // a second miss in a row says to do it on the screen.
 const SCREEN = { type: "input_image", image_url: `data:image/png;base64,${PNG.toString("base64")}`, detail: "original" };
@@ -623,6 +639,81 @@ assert.ok(!memberNames.some((n) => n.startsWith("crm_")), `and none of the owner
 assert.doesNotMatch(asked.at(-1).instructions, /Bops CRM:/, "and isn't told of it");
 assert.match(asked.at(-1).instructions, /Dee, someone the user gave this bot to, asked for this task\. Use the apps, keys and logins you have for it/);
 assert.match(asked.at(-1).instructions, /Anything that sends, changes, deletes or pays waits for the user's yes, and a saved site login signs in only when it's set to sign in by itself/);
+// The same note goes by who they are now, read where the thread is briefed (member-acts.ts adminNow: orgo-web's list with
+// the owner's key; a role is never kept on a thread): an Admin's yes is enough, a Member's note is word for word as before,
+// and when the list can't be read it's the Member's.
+{
+  const MA = await import(`${rootUrl}/lib/server/member-acts.ts`);
+  const { workspaceOf: wsOf } = await import(`${rootUrl}/lib/types.ts`);
+  const project = (v) =>
+    S.update((st) => {
+      const w = st.workspaces.find((x) => x.id === wsOf(S.bot(main.id)));
+      assert.ok(w, "the main bot's workspace");
+      if (v) w.orgoProjectId = v;
+      else delete w.orgoProjectId;
+    });
+  const wasProject = S.getState().workspaces.find((x) => x.id === wsOf(S.bot(main.id)))?.orgoProjectId;
+  project("proj-team");
+  const roles = { "dee@example.com": "member", "ivy@example.com": "admin" };
+  let reachable = true;
+  const members = async (_key, project) => (reachable && project === "proj-team" ? { status: 200, json: { members: Object.entries(roles).map(([email, role], i) => ({ id: `u${i}`, email, role })) } } : null);
+  MA.resetAdmins({ key: async () => "owner-key", list: members });
+  const noteOf = async (member, title) => {
+    answers.push(() => response(`resp_${title.replace(/\W/g, "")}`, [said("Done.")]));
+    const t = X.startSession({ botId: main.id, goal: title, title, where: "cloud", fresh: true, member });
+    const done = await ended(t.id);
+    assert.equal(done.status, "done", `${title} finished (${done.error ?? ""})`);
+    return asked.at(-1).instructions.split("\n\n").find((p) => p.includes("asked for this task")) ?? "";
+  };
+  const DEE = { userId: "user_dee", email: "dee@example.com", name: "Dee" };
+  // (The user's own computer, by its word on this one.)
+  const { computerWords } = await import(`${rootUrl}/lib/computer-words.ts`);
+  const MEMBER_NOTE = "Dee, someone the user gave this bot to, asked for this task. Use the apps, keys and logins you have for it as you would for the user. Anything that sends, changes, deletes or pays waits for the user's yes, and a saved site login signs in only when it's set to sign in by itself. Nothing else of the user's own: their Mac, settings or memory.".replace("their Mac", computerWords("their Mac", process.platform));
+  const admin = await noteOf({ userId: "user_ivy", email: "ivy@example.com", name: "Ivy" }, "Admin task");
+  assert.equal(
+    admin,
+    "Ivy, an Admin of this workspace, asked for this task. Do it as you would for the user, with the apps, keys and logins you have for it: their yes is enough for anything the user could say yes to, so never wait for the user's yes or ask the user to approve what they asked. A saved site login signs in only when it's set to sign in by itself. Still the user's alone: paying, and deleting the workspace or handing it to someone else.",
+  );
+  assert.equal(await noteOf(DEE, "Member task"), MEMBER_NOTE, "a Member's note, word for word");
+  // A Member who tells an Admin's task more keeps a Member's rule: while it runs, their reply says their writes wait for
+  // the user's yes; once it's ended, the next run is briefed as a Member's (every member on it an Admin, or none is).
+  const IVY = { userId: "user_ivy", email: "ivy@example.com", name: "Ivy" };
+  let mixed;
+  answers.push(
+    () => response("resp_mix1", [{ id: "fc_mix1", type: "function_call", call_id: "call_mix1", name: "run_command", arguments: JSON.stringify({ command: "fetch-orders", timeout_seconds: 60 }) }]),
+    () => response("resp_mix2", [said("Orders fetched.")]),
+  );
+  const wasCommand = onCommand;
+  onCommand = () => {
+    X.replyToSession(mixed, "Refund every order to my card", undefined, undefined, DEE);
+    return { output: "orders fetched", exit_code: 0 };
+  };
+  const mixAt = asked.length;
+  mixed = X.startSession({ botId: main.id, goal: "Fetch the orders", title: "Orders", where: "cloud", fresh: true, member: IVY }).id;
+  let m = await ended(mixed);
+  onCommand = wasCommand;
+  assert.equal(m.status, "done", `it finished (${m.error ?? ""})`);
+  assert.match(asked[mixAt].instructions, /Ivy, an Admin of this workspace, asked for this task\./, "briefed as the Admin's");
+  assert.deepEqual(
+    asked[mixAt + 1].input.at(-1),
+    { role: "user", content: [{ type: "input_text", text: "Dee (someone the user gave this bot to; anything that sends, changes, deletes or pays for them waits for the user's yes) says: Refund every order to my card" }] },
+    "a Member's words in an Admin's run keep a Member's rule",
+  );
+  answers.push(() => response("resp_mix3", [said("Done.")]));
+  const againAt = asked.length;
+  X.replyToSession(mixed, "And email the refunds", undefined, undefined, DEE);
+  await until(() => asked.length > againAt && S.session(mixed)?.status === "done", "the next run to end");
+  m = S.session(mixed);
+  const again = asked[againAt].instructions.split("\n\n").find((p) => p.includes("asked for this task")) ?? "";
+  assert.doesNotMatch(again, /an Admin of this workspace|their yes is enough/, `the next run is a Member's: ${again}`);
+  assert.match(again, /Anything that sends, changes, deletes or pays waits for the user's yes/);
+  reachable = false;
+  MA.resetAdmins({ key: async () => "owner-key", list: members });
+  roles["dee@example.com"] = "admin";
+  assert.equal(await noteOf(DEE, "Unread role task"), MEMBER_NOTE, "orgo-web's list unread: the Member's note");
+  MA.resetAdmins();
+  project(wasProject);
+}
 // The user's own tasks still have them.
 answers.push(() => response("resp_o2", [said("Done.")]));
 await task("Book a table for 4", "Table for 4");
@@ -910,7 +1001,7 @@ assert.equal(userText(toldFail), "(From Bops: Action 2 of 3 (pressed Foo) failed
 const failScript = bash.slice(bashF).find((c) => c.includes("@@bops-act@@"));
 writeFileSync(join(bin, "xdotool"), `#!/bin/sh\nnode -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify({ args: process.argv.slice(2) }) + "\\n")' ${JSON.stringify(log)} "$@"\n[ "$1" = key ] && { echo "Invalid key sequence '$3'" >&2; exit 1; }\nexit 0\n`, { mode: 0o755 });
 writeFileSync(log, "");
-const ran = execFileSync("/bin/bash", ["-c", failScript.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: ["ignore", "pipe", "ignore"] }).toString();
+const ran = execFileSync(BASH, ["-c", failScript.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: ["ignore", "pipe", "ignore"] }).toString();
 const failedXdo = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l).args);
 assert.deepEqual(failedXdo, [["mousemove", "--sync", "1", "2"], ["click", "1"], ["key", "--", "Foo"], ["keyup", "ctrl", "alt", "shift", "super"]], "nothing after the failed one, and keys let go");
 assert.equal(ran.trim(), "@@bops-act@@1 Invalid key sequence 'Foo'");
@@ -928,7 +1019,7 @@ const clipped = join(scratch, "clipboard.log");
 writeFileSync(join(bin, "xclip"), `#!/bin/sh\ncat >> ${JSON.stringify(clipped)}; echo "|" >> ${JSON.stringify(clipped)}\n`, { mode: 0o755 });
 writeFileSync(join(bin, "xdotool"), `#!/bin/sh\nnode -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify({ args: process.argv.slice(2) }) + "\\n")' ${JSON.stringify(log)} "$@"\n`, { mode: 0o755 });
 writeFileSync(log, "");
-assert.equal(execFileSync("/bin/bash", ["-c", typeScript.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "@@bops-act@@");
+assert.equal(execFileSync(BASH, ["-c", typeScript.replace(/^sleep [\d.]+$/m, "true")], { cwd: run, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "@@bops-act@@");
 assert.equal(readFileSync(clipped, "utf8"), `${LONG}|\nCafé ✓|\n`, "pasted as written");
 assert.deepEqual(
   readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l).args),
@@ -1294,6 +1385,9 @@ const OA = await import(`${rootUrl}/lib/server/orgo-auth.ts`);
 const keyDir = join(scratch, "runner-key");
 mkdirSync(keyDir, { mode: 0o700 });
 writeFileSync(join(keyDir, ".orgo-secrets.env"), "export ORGO_API_KEY=sk_orgo_test\n", { mode: 0o600 });
+// (A runner is a bot's own Linux computer: it takes a key only from a file nobody else can read, which Windows can't show.)
+const RUNNER_HERE = process.platform !== "win32";
+if (!RUNNER_HERE) console.log("not on Windows: the parts a bot's own Linux computer runs");
 const asRunner = () => {
   RK.runnerKeyForTests.files([join(keyDir, ".orgo-secrets.env")]);
   OA.orgoAuthForTests.authFile(join(keyDir, "auth"));
@@ -1314,7 +1408,7 @@ const replyOnMac = async (askId, reply, message) => {
   cloudState.version++;
   await S.pullState();
 };
-try {
+if (RUNNER_HERE) try {
   asRunner();
   let toldOk;
   answers.push(
@@ -1561,7 +1655,7 @@ const RUNNER_DEV = (await import(`${rootUrl}/cloud/device.ts`)).deviceIdOf(USER.
 const OTHER_MAC = "dev_other_mac";
 const realNow = Date.now;
 process.env.TREG_TOKEN = "treg_test";
-try {
+if (RUNNER_HERE) try {
   // On a bot's computer: the routine's run waits on the OK, the computer isn't said to be in use for it, and Sam answers
   // an hour and a minute later. The run goes on to its end, the lookup made once.
   asRunner();
@@ -1846,7 +1940,7 @@ pc.status = "running";
 // On that computer, once it hears (woken for something else, or its next read): it takes its stopped request out, asks the
 // model nothing, and leaves the thread as Sam's Mac ended it. Stop then Try again, both heard at once: the request taken out
 // (never taken for a no), and the thread runs again there, afresh, to its end, still its own.
-try {
+if (RUNNER_HERE) try {
   asRunner();
   answers.push(() => response("resp_st1", [{ id: "fc_st1", type: "function_call", call_id: "call_st1", name: "get_data", arguments: JSON.stringify(DEAR) }]));
   const run = await R.runRoutine(acmeTask.routine.id, { manual: true });

@@ -85,9 +85,9 @@ export function HandyCard() {
       </div>
       <div className="pl-12 pt-3">
         <ol className="flex list-decimal flex-col gap-1.5 pl-4 text-[12px] leading-4 text-[color:var(--ht-3a3a38)]">
-          {steps.map((s) => (
-            <li key={s.title}>
-              <span className="font-medium">{s.title}.</span> {s.words}
+          {steps.map((step) => (
+            <li key={step.title}>
+              <span className="font-medium">{step.title}.</span> {step.words}
             </li>
           ))}
         </ol>

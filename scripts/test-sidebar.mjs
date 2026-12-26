@@ -8,13 +8,15 @@
 // chips pin and unpin (All never); the main bot's is a chat row like the others, pinned first, with a
 // star on its avatar; a routine's post on a row names its routine; under each bot's row, folded by
 // default, its cards (three, the rest behind "Show N more") over its threads, with a chip that counts
-// both and says whether something needs you or one is working, open as this Mac remembers it; and a
-// search still lists the matching threads flat under Threads.
+// both and says whether something needs you or one is working, open as this Mac remembers it; its threads
+// inline only while one waits on someone (first of all) or works, each with its time and its state in
+// words, the rest folded under one "N done" line that opens them, held in place while the pointer or focus
+// is in the sidebar; and a search still lists the matching threads flat under Threads.
 //
 // The .tsx files are compiled with the TypeScript in node_modules as they load, and rendered to HTML.
 // Usage: node scripts/test-sidebar.mjs   (not with --conditions=react-server: these are client components)
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -176,7 +178,7 @@ await test("Needs your attention: an issue waiting on us under the bot that open
 await test("Under a bot: what waits on the user from it as cards, then its threads; the chip counts both and, folded, marks it", () => {
   stored.clear();
   const needs = { asks: [], issues: [1, 2, 3, 4].map((n) => issue(`i${n}`, { title: `Customer ${n} needs a reply`, customer: { name: `c${n}@example.com` }, tags: ["Customer", "Bug"] })), alerts: [alertOf("w1", "nova")], setup: [] };
-  const props = { user: "u1", ws: "ws_main", botId: "nova", name: "Nova", threads: [session("t1", "nova")], needs, row: (space) => h("div", null, "ROW", space), onOpenThread: noop, onOpenIssue: noop, onOpenWatch: noop, onSetup: noop };
+  const props = { user: "u1", ws: "ws_main", botId: "nova", name: "Nova", threads: [session("t1", "nova", { status: "running", endedAt: undefined })], needs, row: (space) => h("div", null, "ROW", space), onOpenThread: noop, onOpenIssue: noop, onOpenWatch: noop, onSetup: noop };
   let html = renderToStaticMarkup(h(S.WithThreads, props));
   assert.match(html, /aria-label="Nova: 5 waiting on you, 1 thread"/, "what waits and the threads");
   assert.match(html, /data-chip-mark="you"[^>]*><\/span>6</, "folded: the count of both, and the mark that something needs you");
@@ -250,6 +252,20 @@ await test("Needs your attention: what a bot waits on your OK for (wherever its 
   stored.clear();
 });
 
+await test("A request for your OK says its thread's plain title, as the thread's row does", () => {
+  stored.clear();
+  const waits = session("s_run", "nova", { status: "queued", endedAt: undefined, title: "Run Trail Guides Local" });
+  const ok = { id: "a9", botId: "nova", chatId: "chat_nova", askedBy: "dev_runner_c1", action: "Send Email in Gmail (sam@acme.com)", resources: ["dana@acme.example"], preview: "to: dana@acme.example", at: min(4), threadId: "s_run" };
+  const state = world({ sessions: [waits], appApprovals: [ok] });
+  assert.deepEqual(S.needsByBot(state, null, []).get("nova").asks.map((x) => x.where), ["Run Trail Guides on its computer"]);
+  stored.set("bops.threads.open.u1.ws_main.nova", "1");
+  const nova = botBlock(render(state), "nova");
+  assert.ok(nova.includes('data-need="ask:a9"'), "the card under Nova");
+  assert.match(nova, /Run Trail Guides on its computer/);
+  assert.doesNotMatch(nova, /Run Trail Guides Local/, "never the stored title beside the plain one");
+  stored.clear();
+});
+
 /* ---------------- The main bot ---------------- */
 
 await test("A shared workspace's empty chat: its bot's role once, as the line under the name, never again as a chip beside it", () => {
@@ -288,6 +304,78 @@ await test("A routine's post on a row says which routine, as the chat does above
   assert.match(render(world({ routines, messages: [post({ id: "r_alerts" })] })), />Outage and customer alerts: someone@example\.com requests cancellation</, "the routine's name first");
   assert.match(render(world({ messages: [post({ id: "r_gone" })] })), />Routine: someone@example\.com requests cancellation</, "a deleted routine");
   assert.match(render(world({ routines, messages: [post()] })), />someone@example\.com requests cancellation</, "a bot's own reply as before");
+});
+
+await test("A bot's reply on its row is the plain text the chat shows: a link's words, not its address or brackets; no **, backticks, # or bullets", async () => {
+  const reply = (text, extra = {}) => ({ id: "m1", chatId: "chat_boppy", role: "bot", botId: "boppy", text, at: min(5), ...extra });
+  /** The row's last-message line: the text after the chat's name and time, up to the end of its span. */
+  const line = (html) => html.match(/data-row-line[\s\S]*?<span class="min-w-0 flex-1 truncate[^"]*">([^<]*)<\/span>/)?.[1];
+  const said = "Back to how it was: [Open the live site](https://trailguides.example.com/live). **Yellow** buttons, `look.ts` restored.";
+  assert.equal(line(render(world({ messages: [reply(said)] }))), "Back to how it was: Open the live site. Yellow buttons, look.ts restored.");
+  assert.equal(line(render(world({ messages: [reply("## Done\n- [The preview](https://trailguides.example.com/preview)\n* **Live** next")] }))), "Done\nThe preview\nLive next");
+  assert.equal(line(render(world({ messages: [reply("Run this:\n```bash\nnpm run dev\n```")] }))), "Run this:\nnpm run dev\n");
+  // A routine's post and a group chat's say whose first, then the same plain words.
+  assert.equal(line(render(world({ routines: [{ id: "r1", title: "Morning check" }], messages: [reply(said, { routine: { id: "r1" } })] }))), "Morning check: Back to how it was: Open the live site. Yellow buttons, look.ts restored.");
+  const group = world({ messages: [{ ...reply(said), chatId: "chat_group", botId: "nova" }] });
+  assert.match(render(group, { chatId: "chat_boppy" }), />Nova: Back to how it was: Open the live site\. Yellow buttons, look\.ts restored\.</);
+  // The same words as the chat's own bubble (chat-view.tsx Rich), tags and spacing aside.
+  const { Rich } = await import(`${rootUrl}/components/app/chat-view.tsx`);
+  const words = (s) => s.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+  assert.equal(words(line(render(world({ messages: [reply(said)] })))), words(renderToStaticMarkup(h(Rich, { text: said, botId: "boppy" }))));
+  // A chat that ends on calls with a key says what its line in the chat says (keys.tsx ApiCalls), never "Called GitHub GET /repos/...".
+  const call = (id, s, path, label = "GitHub") => ({ id, chatId: "chat_boppy", role: "system", text: `Called ${label} GET ${path}`, at: min(10) + s * 1000 });
+  const reads = [1, 2, 3].map((n) => call(`c${n}`, n, `/repos/acme/site/contents/form-${n}.tsx`));
+  assert.equal(line(render(world({ messages: [reply("Done."), ...reads] }))), "Looked at 3 files on GitHub");
+  assert.equal(line(render(world({ messages: [...reads, call("s1", 4, "/v1/customers", "Stripe")] }))), "Looked at something on Stripe", "the run it ends on, another service's");
+  const failed = { id: "f1", chatId: "chat_boppy", role: "system", text: "Boppy couldn't call it: GitHub answered 404", appResult: { action: "GitHub GET /repos/acme/site/contents/x.tsx", ok: false, output: "" }, at: min(1) };
+  assert.equal(line(render(world({ messages: [...reads, failed] }))), "Boppy couldn&#x27;t call it: GitHub answered 404", "a failed one says why, as its note does");
+  // A table: its first row's words after its columns' names, never its pipes; the chat's own bubble draws the table.
+  const table = "| Client | Status |\n|---|---|\n| Acme | **Done** |\n| Beta | Waiting |";
+  assert.equal(line(render(world({ messages: [reply(table)] }))), "Client: Acme · Status: Done");
+  const bubble = renderToStaticMarkup(h(Rich, { text: table, botId: "boppy" }));
+  assert.match(bubble, /<table[\s\S]*>Client<[\s\S]*>Status<[\s\S]*>Acme<[\s\S]*>Done<[\s\S]*>Beta</, "a real table in the chat, the same cells");
+  // A person's message is shown as they wrote it, as the chat shows it.
+  assert.equal(line(render(world({ messages: [{ id: "m2", chatId: "chat_boppy", role: "user", text: "Use **bold** [here](https://trailguides.example.com)", at: min(4) }] }))), "You: Use **bold** [here](https://trailguides.example.com)");
+  // So is a text or an email someone sent, and a note: the chat shows them raw (TextCard, EmailCard, SystemNote), not as a bot's words.
+  const inbound = (id, text, extra) => ({ id, chatId: "chat_boppy", role: "system", text, at: min(3), ...extra });
+  const sms = { sms: { dir: "in", from: "+15551234567", to: "+15557654321" } };
+  assert.equal(line(render(world({ messages: [inbound("t1", "# 4521 is your code", sms)] }))), "# 4521 is your code");
+  assert.equal(line(render(world({ messages: [inbound("t2", "+ 1 for yes\n- or no", sms)] }))), "+ 1 for yes\n- or no");
+  assert.equal(line(render(world({ messages: [inbound("e1", "**Invoice** [view](https://trailguides.example.com/i)", { email: { from: "alex@example.com", to: "boppy@example.com", subject: "Invoice" } })] }))), "**Invoice** [view](https://trailguides.example.com/i)");
+  assert.equal(line(render(world({ messages: [inbound("n1", "* Boppy saved `look.ts`")] }))), "* Boppy saved `look.ts`");
+});
+
+await test("A thread's row says its title in plain words (an app's copy on its computer, not Local), the stored title as it was", () => {
+  const t = session("t9", "nova", { title: "Run Trail Guides Local" });
+  const html = render(world({ sessions: [t] }), { search: "trail" });
+  assert.match(html, /data-thread="t9"[^>]*>(?:(?!<\/button>)[\s\S])*>Run Trail Guides on its computer</);
+  assert.equal(t.title, "Run Trail Guides Local");
+});
+
+await test("A thread's title is the same plain title wherever it shows: the bot's menu says it, and no component shows one raw", async () => {
+  const { BotMenu } = await import(`${rootUrl}/components/app/bot-menu.tsx`);
+  const menu = (sessions) => renderToStaticMarkup(h(BotMenu, { state: world({ sessions }), bot: world().bots.find((b) => b.id === "nova"), x: 10, y: 10, onClose: noop, actions: { onChat: noop, onCall: noop, onComputer: noop, onProfile: noop, onNewTask: noop } }));
+  assert.match(menu([session("t1", "nova", { title: "Run Trail Guides Local", status: "running", endedAt: undefined })]), /Working on Run Trail Guides on its computer/);
+  assert.match(menu([asking("t2", "nova", min(5), { title: "Open the brochure on localhost:3101" })]), /Needs you: Open the brochure on its computer/);
+  // Every thread title a component shows goes through plainTitle; the two uses that aren't shown are named.
+  const notShown = [/\.title\.toLowerCase\(\)\.includes\(q\)/, /const said = \[s\.title/];
+  const raw = [];
+  for (const f of readdirSync(`${rootPath}/components/app`).filter((x) => x.endsWith(".tsx")))
+    readFileSync(`${rootPath}/components/app/${f}`, "utf8")
+      .split("\n")
+      .forEach((line, i) => {
+        // The line without its plainTitle(...) calls (parentheses balanced), so only a title left outside one counts.
+        let shown = line;
+        for (let at = shown.indexOf("plainTitle("); at >= 0; at = shown.indexOf("plainTitle(")) {
+          let depth = 0;
+          let end = at + "plainTitle".length;
+          for (; end < shown.length; end++) if (shown[end] === "(") depth++;
+          else if (shown[end] === ")" && --depth === 0) break;
+          shown = shown.slice(0, at) + shown.slice(end + 1);
+        }
+        if (/\b(?:s|session|asking|thread|onScreen|leftBy|i\.session|current\.session|working\[0\]|t\.left)\.title\b|infoOn\([^)]*\)!?\.(?:left!?\.)?title\b|sessions\.find\(.*\)\??\.title\b/.test(shown) && !notShown.some((r) => r.test(line))) raw.push(`${f}:${i + 1}`);
+      });
+  assert.deepEqual(raw, [], "a thread title shown without plainTitle");
 });
 
 /* ---------------- Favorites ---------------- */
@@ -464,17 +552,30 @@ await test("Threads: a bot's row sits in the same place with threads or without,
   assert.match(botBlock(one, "pip"), /Pip&#x27;s threads, 1/);
 });
 
-await test("Threads: open as this Mac remembers it per bot, live or needs you first, then newest, three and Show N more", () => {
+await test("Threads: open as this Mac remembers it per bot; inline only what waits on someone (first of all) or works, each with its time and its state in words; the rest folded under one line with the count and the latest", () => {
   stored.clear();
   stored.set("bops.threads.open.u1.ws_main.nova", "1");
   const html = render(busy());
   const nova = botBlock(html, "nova");
   assert.match(nova, /aria-expanded="true" aria-label="Nova&#x27;s threads, 5"/);
   assert.ok(!/data-chip-mark/.test(nova.slice(0, nova.indexOf("data-thread"))), "open: the chip just counts");
-  assert.deepEqual(threadIds(nova), ["n2", "n4", "n5"], "working and waiting first, then the newest");
-  assert.match(nova, />Show 2 more</);
+  assert.deepEqual(threadIds(nova), ["n4", "n2"], "waiting first of all, then working; the done ones folded away");
+  assert.match(nova, /data-thread="n4"(?:(?!<\/button>)[\s\S])*>40m<(?:(?!<\/button>)[\s\S])*<\/button>/, "the waiting one: when it stopped");
+  assert.match(nova, /data-thread="n2"(?:(?!<\/button>)[\s\S])*>2m<(?:(?!<\/button>)[\s\S])*<\/button>/, "the working one: when it began");
+  assert.match(nova, /data-thread="n4"(?:(?!<\/button>)[\s\S])*role="img" aria-label="Needs you"/, "its state in words, not a glyph only");
+  assert.match(nova, /data-thread="n2"(?:(?!<\/button>)[\s\S])*role="img" aria-label="Working on it"/);
+  assert.match(nova, /<button(?=[^>]*data-done-line="true")(?=[^>]*aria-expanded="false")[^>]*>(?:(?!<\/button>)[\s\S])*>3 done · last 5m ago</, "one quiet line: how many, and when the newest stopped");
+  assert.ok(at(nova, 'data-thread="n2"') < at(nova, "data-done-line"), "under the inline ones");
+  assert.doesNotMatch(nova, /Show \d+ more/, "two inline: nothing more to show");
   assert.match(nova, /border-l/, "on a thin rule");
   assert.deepEqual(threadIds(botBlock(html, "pip")), [], "Pip's stays folded");
+  // Nothing done: no line. Only done: just the line.
+  stored.set("bops.threads.open.u1.ws_main.pip", "1");
+  const pipOnly = (sessions) => botBlock(render(world({ sessions })), "pip");
+  assert.ok(!pipOnly([session("p1", "pip", { status: "running", endedAt: undefined })]).includes("data-done-line"));
+  const onlyDone = pipOnly([session("p2", "pip", { endedAt: min(3) }), session("p3", "pip", { status: "failed", error: "Stopped by you", endedAt: min(7) })]);
+  assert.deepEqual(threadIds(onlyDone), [], "stopped by the user counts as done: nothing waits on it");
+  assert.match(onlyDone, />2 done · last 3m ago</);
   // No storage at all: it still renders, folded.
   storageThrows = true;
   const bare = render(busy());
@@ -483,12 +584,37 @@ await test("Threads: open as this Mac remembers it per bot, live or needs you fi
   stored.clear();
 });
 
+await test("Threads: waiting on the user's OK sorts first too, and four inline show three and Show 1 more", () => {
+  stored.clear();
+  stored.set("bops.threads.open.u1.ws_main.nova", "1");
+  const sessions = [
+    session("w1", "nova", { status: "running", createdAt: min(1), endedAt: undefined }),
+    session("w2", "nova", { status: "running", createdAt: min(2), endedAt: undefined }),
+    session("ok", "nova", { status: "queued", createdAt: min(30), endedAt: undefined }),
+    asking("q1", "nova", min(50)),
+  ];
+  const ask = { id: "a1", botId: "nova", chatId: "chat_nova", askedBy: "dev_runner_c1", action: "Send Email in Gmail (sam@acme.com)", resources: [], preview: "", at: min(4), threadId: "ok" };
+  const nova = botBlock(render(world({ sessions, appApprovals: [ask] })), "nova");
+  assert.deepEqual(threadIds(nova), ["ok", "q1", "w1"], "both waiting ones first (the newer first), then the working");
+  assert.match(nova, />Show 1 more</);
+  stored.clear();
+});
+
+await test("Threads: a search lists one waiting for your OK first too, before newer working ones, never cut off by them", () => {
+  stored.clear();
+  const run = (id, n) => session(id, "nova", { status: "running", createdAt: min(n), endedAt: undefined });
+  const ask = { id: "a1", botId: "nova", chatId: "chat_nova", askedBy: "dev_runner_c1", action: "Send Email in Gmail (sam@acme.com)", resources: [], preview: "", at: min(4), threadId: "ok" };
+  const html = render(world({ sessions: [run("ok", 30), ...[1, 2, 3, 4, 5, 6].map((n) => run(`w${n}`, n))], appApprovals: [ask] }), { search: "Thread" });
+  assert.deepEqual(threadIds(html.slice(at(html, ">Threads<"))), ["ok", "w1", "w2", "w3", "w4", "w5"]);
+});
+
 await test("Threads: a search still lists the matching ones flat under Threads", () => {
   stored.clear();
   const html = render(busy(), { search: "Thread n" });
   assert.ok(html.includes(">Threads<"), "the Threads heading");
   assert.equal(at(html, "data-bot-threads="), -1, "no chips while searching");
-  assert.deepEqual(threadIds(html.slice(at(html, ">Threads<"))), ["n2", "n4", "n5", "n3", "n1"], "flat, in the same order");
+  assert.deepEqual(threadIds(html.slice(at(html, ">Threads<"))), ["n4", "n2", "n5", "n3", "n1"], "flat, in the same order: waiting, working, then the newest");
+  assert.match(html.slice(at(html, ">Threads<")), /data-thread="n5"(?:(?!<\/button>)[\s\S])*>5m</, "each with its time");
 });
 
 /* ---------------- The workspace menu's Team chart row ---------------- */
@@ -504,6 +630,119 @@ await test("the workspace menu has a Team chart row for the open workspace, the 
   assert.ok(!menu(shared).includes("data-team-chart-row"));
   // Nowhere to open it: no row.
   assert.ok(!renderToStaticMarkup(h(WorkspaceSwitcher, { state: world(), opened: true, sharedList: [] })).includes("data-team-chart-row"));
+});
+
+/* ---------------- Threads, clicked and held (a DOM) ---------------- */
+
+const { parseHTML } = await import("linkedom");
+const { window: win } = parseHTML("<!doctype html><html><body></body></html>");
+const doc = win.document;
+win.HTMLElement.prototype.focus = function () {};
+// Whether focus came from the keyboard is the browser's to say (:focus-visible, which linkedom doesn't know): a test sets it.
+let keyboard = true;
+const matches = win.Element.prototype.matches;
+win.Element.prototype.matches = function (selector) {
+  return selector === ":focus-visible" ? keyboard : matches.call(this, selector);
+};
+globalThis.document = doc;
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const { createRoot } = await import("react-dom/client");
+const { act } = await import("react");
+const settle = () => new Promise((r) => setTimeout(r, 5));
+async function mount(el) {
+  const box = doc.createElement("div");
+  doc.body.appendChild(box);
+  const r = createRoot(box);
+  await act(async () => (r.render(el), await settle()));
+  return { box, render: (x) => act(async () => (r.render(x), await settle())), done: async () => (await act(async () => r.unmount()), box.remove()) };
+}
+const fire = (el, type, init = {}) => act(async () => (el.dispatchEvent(Object.assign(new win.Event(type, { bubbles: true }), init)), await settle()));
+/** The threads listed inline (not in the done list), and the done list's, in order. */
+const inlineOf = (box) => [...box.querySelectorAll("[data-thread]")].filter((e) => !e.closest("[data-done-list]")).map((e) => e.getAttribute("data-thread"));
+const doneOf = (box) => [...box.querySelectorAll("[data-done-list] [data-thread]")].map((e) => e.getAttribute("data-thread"));
+const doneLine = (box) => box.querySelector("[data-done-line]");
+const threadProps = (threads, extra = {}) => ({ user: "u1", ws: "ws_main", botId: "nova", name: "Nova", threads, row: (space) => h("div", null, "ROW", space), onOpenThread: noop, onOpenIssue: noop, onOpenWatch: noop, onSetup: noop, ...extra });
+
+await test("Threads: the done line opens the done ones, newest first, and shuts them again", async () => {
+  stored.clear();
+  stored.set("bops.threads.open.u1.ws_main.nova", "1");
+  const v = await mount(h(S.WithThreads, threadProps(busy().sessions.filter((s) => s.botId === "nova"))));
+  assert.deepEqual(inlineOf(v.box), ["n4", "n2"]);
+  assert.deepEqual(doneOf(v.box), [], "folded: not even rendered");
+  assert.equal(doneLine(v.box).getAttribute("aria-expanded"), "false");
+  await fire(doneLine(v.box), "click");
+  assert.equal(doneLine(v.box).getAttribute("aria-expanded"), "true");
+  assert.deepEqual(doneOf(v.box), ["n5", "n3", "n1"], "open: newest first");
+  assert.equal(v.box.querySelector("[data-done-list]").closest("[inert]"), null, "within reach");
+  await fire(doneLine(v.box), "click");
+  assert.equal(doneLine(v.box).getAttribute("aria-expanded"), "false");
+  assert.ok(v.box.querySelector("[data-done-list]").closest("[inert]"), "shut: out of reach");
+  await v.done();
+  stored.clear();
+});
+
+await test("Threads: held, a thread that finishes keeps its place and changes its mark, a new one joins at the end; let go, it folds into done", async () => {
+  stored.clear();
+  stored.set("bops.threads.open.u1.ws_main.nova", "1");
+  const base = [session("w1", "nova", { status: "running", createdAt: min(3), endedAt: undefined }), asking("q1", "nova", min(20)), session("d1", "nova", { endedAt: min(30) })];
+  const v = await mount(h(S.WithThreads, threadProps(base, { still: false })));
+  assert.deepEqual(inlineOf(v.box), ["q1", "w1"]);
+  await v.render(h(S.WithThreads, threadProps(base, { still: true })));
+  const later = [...base.map((s) => (s.id === "w1" ? { ...s, status: "done", endedAt: Date.now() } : s)), session("n9", "nova", { status: "running", createdAt: Date.now(), endedAt: undefined })];
+  await v.render(h(S.WithThreads, threadProps(later, { still: true })));
+  assert.deepEqual(inlineOf(v.box), ["q1", "w1", "n9"], "w1 where it was, the new one at the end");
+  const w1 = v.box.querySelector('[data-thread="w1"]');
+  assert.equal(w1.querySelector('[aria-label="Working on it"]'), null, "its spinner gone: it changed form in place");
+  assert.match(doneLine(v.box).textContent, /^1 done/, "not counted as done yet");
+  // A second arrival, newer, goes after the first; the first starting to wait on the user doesn't move it either.
+  const more = [...later, session("n10", "nova", { status: "running", createdAt: Date.now() + 1, endedAt: undefined })];
+  await v.render(h(S.WithThreads, threadProps(more, { still: true })));
+  await fire([...v.box.querySelectorAll("button")].find((b) => b.textContent === "Show 1 more"), "click");
+  assert.deepEqual(inlineOf(v.box), ["q1", "w1", "n9", "n10"], "each arrival at the end, once");
+  const asks = more.map((s) => (s.id === "n9" ? { ...s, status: "done", endedAt: Date.now(), waitingOnYou: true } : s));
+  await v.render(h(S.WithThreads, threadProps(asks, { still: true })));
+  assert.deepEqual(inlineOf(v.box), ["q1", "w1", "n9", "n10"], "a change of state stays in place");
+  await v.render(h(S.WithThreads, threadProps(asks, { still: false })));
+  assert.deepEqual(inlineOf(v.box), ["n9", "q1", "n10"], "let go: it settles, the waiting ones first, the finished one folded");
+  assert.match(doneLine(v.box).textContent, /^2 done · last just now$/);
+  await v.done();
+  stored.clear();
+});
+
+await test("Threads: the sidebar holds them while the keyboard's focus or the pointer is in its list (not a click's focus), and lets go when they leave", async () => {
+  stored.clear();
+  stored.set("bops.threads.open.u1.ws_main.nova", "1");
+  const base = world({ sessions: [session("w1", "nova", { status: "running", createdAt: min(3), endedAt: undefined }), session("d1", "nova", { endedAt: min(30) })] });
+  const finished = { ...base, sessions: base.sessions.map((s) => (s.id === "w1" ? { ...s, status: "done", endedAt: Date.now() } : s)) };
+  const bar = (state) =>
+    h(Sidebar, { state, chatId: "chat_nova", onOpenChat: noop, onOpenThread: noop, onCompose: noop, onSettings: noop, onAccount: noop, onSetup: noop, onVault: noop, onMembers: noop, onOpenWatch: noop, onOpenMemory: noop, onOpenAutopilot: noop });
+  const v = await mount(bar(base));
+  const nova = () => v.box.querySelector('[data-bot-threads="nova"]');
+  assert.deepEqual(inlineOf(nova()), ["w1"]);
+  // Focus comes into the list (a row, from the keyboard): held.
+  keyboard = true;
+  await fire(nova().querySelector('[data-thread="w1"]'), "focusin");
+  await v.render(bar(finished));
+  assert.deepEqual(inlineOf(nova()), ["w1"], "focus in: it stays");
+  await fire(nova().querySelector('[data-thread="w1"]'), "focusout", { relatedTarget: null });
+  assert.deepEqual(inlineOf(nova()), [], "focus gone: it folds");
+  // A click's focus (the chip that opened the list) holds nothing once the pointer has gone.
+  await v.render(bar(base));
+  keyboard = false;
+  await fire(nova().querySelector("button[aria-expanded]"), "focusin");
+  await v.render(bar(finished));
+  assert.deepEqual(inlineOf(nova()), [], "a click's focus: it folds");
+  keyboard = true;
+  // The pointer comes in: held, until it leaves.
+  await v.render(bar(base));
+  const list = nova().closest(".overflow-y-auto");
+  await fire(list, "pointerover", { relatedTarget: null, pointerId: 1 });
+  await v.render(bar(finished));
+  assert.deepEqual(inlineOf(nova()), ["w1"], "pointer in: it stays");
+  await fire(list, "pointerout", { relatedTarget: doc.body, pointerId: 1 });
+  assert.deepEqual(inlineOf(nova()), [], "pointer gone: it folds");
+  await v.done();
+  stored.clear();
 });
 
 console.log(`\nsidebar: ${passed} passed`);

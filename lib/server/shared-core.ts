@@ -1,8 +1,8 @@
-import { ADMIN_ONLY, isAppAct, MEMBER_ACT_MS, MEMBER_APPS_READ_ONLY, MEMBER_MAX_TEXT, MEMBER_NO_COMPUTER, MEMBER_OWNER_ONLY, MEMBER_READ_ONLY, NOT_WAITING, OWNER_BOPS_OLD, STORED_ACT_MS, type MemberAct, type MemberAppAct, type SharedWsState, type SharedWsUnchanged } from "@/cloud/protocol";
-import { askOwnersOnly, threadOwnersOnly } from "@/lib/member-access";
+import { ADMIN_ONLY, CLOUD_ACT_MS, isAppAct, isCoOwnerAppAct, MEMBER_ACT_MS, MEMBER_APPS_READ_ONLY, MEMBER_MAX_PERSONA, MEMBER_MAX_TEXT, MEMBER_NO_COMPUTER, MEMBER_NO_KEYS, MEMBER_OWNER_ONLY, MEMBER_READ_ONLY, NOT_WAITING, OWNER_BOPS_OLD, PERSONA_CHANGED, STORED_ACT_MS, type MemberAct, type MemberAppAct, type SharedWsState, type SharedWsUnchanged } from "@/cloud/protocol";
+import { askOwnersOnly, cleanPowers, isCoOwner, OWNER_HERE_LINE, threadOwnersOnly, type Power } from "@/lib/member-access";
 import { duePings } from "@/lib/pings";
-import { ADMIN_LINE, APP_WORK_LINE, OWNER_UPDATE_LINE, ownerCall, ownerCredit, ownerVoice, sharedWsId, type SharedOpen, type SharedWorkspace } from "@/lib/shared";
-import { COMPACTED, pairChatId, workBot, workspaceOf, type AppApproval, type AppState, type Bot, type Chat, type MemberSaid, type MemberSend, type Message, type Routine, type Session, type ThreadReply, type Watch, type Workspace } from "@/lib/types";
+import { ADMIN_LINE, APP_WORK_LINE, KEYS_GIVEN_LINE, OWNER_UPDATE_LINE, ownerCall, ownerCredit, ownerVoice, sharedWsId, type SharedOpen, type SharedWorkspace } from "@/lib/shared";
+import { COMPACTED, keptPersona, pairChatId, workBot, workspaceOf, type AppApproval, type AppState, type Bot, type Chat, type MemberSaid, type MemberSend, type Message, type Routine, type Session, type ThreadReply, type Watch, type Workspace } from "@/lib/types";
 import type { RemoteMood } from "./live-core";
 
 /**
@@ -30,12 +30,15 @@ type Older = { messages: Record<string, unknown>[]; more: boolean };
 
 /**
  * Something the user did in the workspace (MemberAct) that the owner's Bops hasn't written yet: on its way to
- * Bops Cloud ("sending"), there and waiting for the owner's Bops to open ("waiting"), or not sent (`error`).
+ * Bops Cloud ("sending"), there and waiting for the owner's Bops to open ("waiting"), done by Bops Cloud and the
+ * bots' computers with no Mac at all ("cloud": MemberActAnswer.cloud), or not sent (`error`).
  * `me`: who they are on it, as their own words show until the owner's copy comes.
  */
 export type PendingAct = { key: string; act: MemberAct; at: number; state: MemberSend["state"]; error?: string; me: MemberSaid };
 /** What an act waiting past MEMBER_ACT_MS, or one the owner's access no longer lets go, says. */
-export const ACT_EXPIRED = "The owner's Bops didn't open in time, so this didn't go.";
+export const ACT_EXPIRED = "The workspace's Mac didn't open in time, so this didn't go.";
+/** What an act Bops Cloud does without the Mac ("cloud") says once CLOUD_ACT_MS went by and it hasn't landed: no Mac in it. */
+export const CLOUD_ACT_EXPIRED = "That didn't go through in time. Try again.";
 export const ACT_ACCESS_CHANGED = "The owner changed your access, so this didn't go.";
 /** What one too long to send says (more than MEMBER_MAX_TEXT, or a body Bops Cloud won't take). */
 export const ACT_TOO_LONG = "That's too long to send. Make it shorter.";
@@ -45,11 +48,13 @@ const THEIR_LOGINS = "This uses the owner's apps or keys. Only the owner can ans
 /** What Bops Cloud says of what acts on a bot's computer without Use its computer (MEMBER_NO_COMPUTER): the same words. */
 const NO_COMPUTER = "This runs on the bot's computer, and the owner hasn't let you use it.";
 const LIVE = new Set(["running", "queued", "starting"]);
+/** How long an act stays pending before it says it didn't go: an answer as long as its ask can wait, one done by Bops Cloud without the Mac CLOUD_ACT_MS, the rest MEMBER_ACT_MS. */
+const waitOf = (p: PendingAct) => (p.state === "cloud" ? CLOUD_ACT_MS : p.act.act === "answer" ? STORED_ACT_MS : MEMBER_ACT_MS);
 
 /** The bots an act touches, as the copy has them: none when what it names is gone. */
 function botsOfAct(d: SharedWsState, act: MemberAct): string[] {
-  // An app's act touches no bot: Your Apps' level says (refusal, settle).
-  if (isAppAct(act)) return [];
+  // An app's act touches no bot: Your Apps' level says (refusal, settle). Nor does a change: its power says (change-relay.ts).
+  if (isAppAct(act) || act.act === "change") return [];
   const thread = (id: string) => d.state.sessions.find((x) => x.id === id);
   const ids = (xs: unknown[]) => xs.flatMap((x) => (typeof x === "string" ? [x] : []));
   if (act.act === "chat" || (act.act === "compact" && "chatId" in act)) {
@@ -57,8 +62,18 @@ function botsOfAct(d: SharedWsState, act: MemberAct): string[] {
     return c && Array.isArray(c.botIds) ? ids(c.botIds) : [];
   }
   if (act.act === "answer") return ids([d.state.approvals?.find((x) => x.id === act.askId)?.botId]);
+  if (act.act === "persona" || act.act === "key") return d.state.bots.some((b) => b.id === act.botId) ? [act.botId] : [];
   return ids((act.act === "stop" ? act.sessionIds : [act.sessionId]).map((id) => thread(id)?.botId));
 }
+
+/** The switches a viewer has (SharedWsSlice.can), as member-access.ts keeps them: only known ones. */
+const canOf = (v: unknown): Partial<Record<Power, true>> => cleanPowers(Array.isArray(v) ? Object.fromEntries(v.map((x) => [x, true])) : undefined) ?? {};
+
+/** Whether a bot of the copy has these How I work words (none: ""), or is gone. */
+const samePersona = (d: SharedWsState, botId: string, words: string) => {
+  const b = d.state.bots.find((x) => x.id === botId);
+  return !b || (typeof b.persona === "string" ? b.persona : "") === words;
+};
 
 /** Whether the copy has what an act did now (the owner's Bops wrote it): their words, by their key; the ask answered; the threads stopped. */
 function landed(d: SharedWsState, messages: Record<string, unknown>[], p: PendingAct): boolean {
@@ -80,6 +95,16 @@ function landed(d: SharedWsState, messages: Record<string, unknown>[], p: Pendin
       const t = thread(a.sessionId);
       return !t || t.dismissed === true || !LIVE.has(String(t.status));
     }
+    // A bot's How I work: the copy has it as it's kept (or the bot went).
+    case "persona": {
+      const b = d.state.bots.find((x) => x.id === a.botId);
+      return !b || (b.persona ?? undefined) === keptPersona(a.text);
+    }
+    // A bot's key: the copy has it on or off as they switched it (or the bot went).
+    case "key": {
+      const b = d.state.bots.find((x) => x.id === a.botId);
+      return !b || (Array.isArray(b.keys) && b.keys.includes(a.name)) === a.on;
+    }
     // Where it runs: picked (by them, or the owner meanwhile).
     case "where": {
       const t = thread(a.sessionId);
@@ -91,9 +116,16 @@ function landed(d: SharedWsState, messages: Record<string, unknown>[], p: Pendin
       const t = thread(a.sessionId);
       return !t || (!LIVE.has(String(t.status)) && Array.isArray(t.steps) && t.steps.some((x) => typeof x?.at === "number" && x.at >= p.at && (x.tool === COMPACTED || x.tool === "note")));
     }
-    // An app's: the owner's Mac kept it on the app, done or refused (its `ok` and `said` show there).
+    // A change: the owner's Mac said how it went (SharedWsSlice.changed), done or why not (settle).
+    case "change":
+      return !!d.state.changed?.some((x) => x.key === p.key && x.ok);
+    // An app's code deleted: Bops Cloud did it as it answered (actWith lets it go then); here, once no code is left.
+    case "deleteCode":
+      return !d.state.apps?.removed?.some((x) => x.app === a.app && x.codeLeft);
+    // An app's: the owner's Mac kept it on the app, done or refused (its `ok` and `said` show there), or (an app removed:
+    // it's gone) on the workspace's removals, by the same key (SharedApps.removed).
     default:
-      return !!d.state.apps?.list.find((x) => x.name === a.app)?.acts?.some((x) => x.key === p.key);
+      return !!d.state.apps?.list.find((x) => x.name === a.app)?.acts?.some((x) => x.key === p.key) || !!d.state.apps?.removed?.some((x) => x.key === p.key);
   }
 }
 type Copy = { open: SharedOpen; data: SharedWsState; older: Map<string, Older> };
@@ -229,7 +261,15 @@ export class SharedCopy {
     const levels = c.data.state.levels ?? {};
     for (const [key, p] of this.pending) {
       if (p.state !== "failed" && landed(c.data, messages, p)) this.pending.delete(key);
-      else if (p.state !== "failed" && (isAppAct(p.act) ? c.data.state.apps?.level !== "write" : botsOfAct(c.data, p.act).some((id) => levels[id] !== "write")))
+      // A change the owner's Mac wouldn't do: why, as it said it.
+      else if (p.state !== "failed" && p.act.act === "change" && c.data.state.changed?.some((x) => x.key === key && !x.ok))
+        this.pending.set(key, { ...p, state: "failed", error: c.data.state.changed.find((x) => x.key === key)?.error ?? "That didn't go." });
+      // A change is checked by its power (change-relay.ts), not a bot's level.
+      else if (p.act.act === "change") continue;
+      // A bot's How I work with other words now than its edit began from (someone else saved first): it won't go.
+      else if (p.state !== "failed" && p.act.act === "persona" && !samePersona(c.data, p.act.botId, p.act.was)) this.pending.set(key, { ...p, state: "failed", error: PERSONA_CHANGED });
+      // A bot's key: Keys, not Write (a bot at Read takes one too).
+      else if (p.state !== "failed" && (isAppAct(p.act) ? c.data.state.apps?.level !== "write" : p.act.act === "key" ? !c.data.state.keys : botsOfAct(c.data, p.act).some((id) => levels[id] !== "write")))
         this.pending.set(key, { ...p, state: "failed", error: ACT_ACCESS_CHANGED });
     }
   }
@@ -241,14 +281,14 @@ export class SharedCopy {
     this.changed();
   }
 
-  /** Bops Cloud took it: on its way to the owner's Bops ("sending"), or waiting for it to open ("waiting"). */
-  acted(key: string, state: "sending" | "waiting") {
+  /** Bops Cloud took it: on its way to the owner's Bops ("sending"), waiting for it to open ("waiting"), or done by Bops Cloud and the bots' computers ("cloud"). */
+  acted(key: string, state: "sending" | "waiting" | "cloud") {
     const p = this.pending.get(key);
     if (!p) return;
     this.pending.set(key, { ...p, state });
     this.changed();
-    // Still waiting by then, it says it didn't go (acts): the window's state changes then too.
-    const t = setTimeout(() => this.pending.get(key)?.state === "waiting" && this.changed(), (p.act.act === "answer" ? STORED_ACT_MS : MEMBER_ACT_MS) + 1000);
+    // Not kept by then (waiting, or on its way and never written), it says it didn't go (acts): the window's state changes then too.
+    const t = setTimeout(() => ["waiting", "sending", "cloud"].includes(this.pending.get(key)?.state ?? "") && this.changed(), waitOf({ ...p, state }) + 1000);
     (t as { unref?: () => void }).unref?.();
   }
 
@@ -267,32 +307,53 @@ export class SharedCopy {
 
   /**
    * What's still on its way, as it stands now: one waiting longer than MEMBER_ACT_MS for the owner's Bops didn't go. An
-   * answer waits as long as its ask can (STORED_ACT_MS, as Bops Cloud keeps it): the run waits for it too.
+   * answer waits as long as its ask can (STORED_ACT_MS, as Bops Cloud keeps it): the run waits for it too. One Bops
+   * Cloud does without the Mac ("cloud") gives up after CLOUD_ACT_MS, in words that never name the Mac.
    */
   acts(): PendingAct[] {
     const now = this.now();
-    const ms = (p: PendingAct) => (p.act.act === "answer" ? STORED_ACT_MS : MEMBER_ACT_MS);
-    return [...this.pending.values()].map((p) => (p.state !== "failed" && now - p.at > ms(p) ? { ...p, state: "failed" as const, error: ACT_EXPIRED } : p));
+    return [...this.pending.values()].map((p) => (p.state !== "failed" && now - p.at > waitOf(p) ? { ...p, state: "failed" as const, error: p.state === "cloud" ? CLOUD_ACT_EXPIRED : ACT_EXPIRED } : p));
   }
 
   /** Why the user can't do this here, from the copy (Bops Cloud decides, this only saves a round trip), or null. */
   refusal(act: MemberAct): { status: number; error: string; code?: string } | null {
     const c = this.copy;
     if (!c) return { status: 409, error: "Open the workspace again." };
+    // A change: its power was checked as it was made (change-relay.ts), and Bops Cloud checks it again.
+    if (act.act === "change") return null;
     if ((act.act === "chat" || act.act === "reply") && act.text.trim().length > MEMBER_MAX_TEXT) return { status: 400, error: ACT_TOO_LONG };
     // An app's: Your Apps at Write, an app they're shown (cloud/members.ts appsTouched says the same, and more).
     if (isAppAct(act)) {
       const apps = c.data.state.apps;
+      // Its code, of an app removed with its code left: an Admin's (Bops Cloud checks the rest).
+      if (act.act === "deleteCode") {
+        if (!apps?.removed?.some((x) => x.app === act.app && x.codeLeft)) return { status: 404, error: "No such app." };
+        return c.open.role === "admin" ? null : { status: 403, error: ADMIN_LINE, code: ADMIN_ONLY };
+      }
       if (!apps?.list.some((x) => x.name === act.app)) return { status: 404, error: "No such app." };
       if (apps.level !== "write") return { status: 403, error: "You can see these apps. Ask the owner for Write to change them.", code: MEMBER_APPS_READ_ONLY };
+      // Its Preview's password, its variables used now, the whole app put back: the owner's, and a co-owner's here.
+      if (isCoOwnerAppAct(act) && !isCoOwner(c.open.role, c.data.state.coOwner)) return { status: 403, error: OWNER_HERE_LINE, code: MEMBER_OWNER_ONLY };
       return null;
     }
     const bots = botsOfAct(c.data, act);
+    // A bot's key: Keys, and the owner's Bops new enough to take it (Bops Cloud says the same: cloud/members.ts botsTouched).
+    if (act.act === "key") {
+      if (!c.data.state.keys) return { status: 403, error: KEYS_GIVEN_LINE, code: MEMBER_NO_KEYS };
+      if (!bots.length) return { status: 404, error: "That's gone from the workspace." };
+      if (!c.data.state.keyActs) return { status: 409, error: OWNER_UPDATE_LINE, code: OWNER_BOPS_OLD };
+      return null;
+    }
     if (!bots.length) return { status: 404, error: "That's gone from the workspace." };
     // An Admin whose acts the owner's Bops takes (SharedWsSlice.adminActs): the same rules as Bops Cloud and the owner's Mac (member-access.ts ADMIN_POWERS).
     const role = c.open.role;
     const admin = role === "admin" && c.data.state.adminActs === true;
-    if (act.act === "where") {
+    // A Member's switches (member-access.ts POWER_OF), once the owner's Bops takes them: Bops Cloud says the same.
+    const me = { admin, ...(c.data.state.changes ? { can: canOf(c.data.state.can) } : {}) };
+    // A bot's How I work: an Admin's (whether the owner's Bops takes it yet, Bops Cloud says: OWNER_BOPS_OLD).
+    if (act.act === "persona" && role !== "admin" && !me.can?.bots) return { status: 403, error: ADMIN_LINE, code: ADMIN_ONLY };
+    if (act.act === "persona" && act.text.trim().length > MEMBER_MAX_PERSONA) return { status: 400, error: ACT_TOO_LONG };
+    if (act.act === "where" && !me.can?.bots) {
       if (role !== "admin") return { status: 403, error: ADMIN_LINE, code: ADMIN_ONLY };
       if (!admin) return c.data.state.ownerOld ? { status: 409, error: OWNER_UPDATE_LINE, code: OWNER_BOPS_OLD } : { status: 403, error: "Only the owner can pick this for now.", code: MEMBER_OWNER_ONLY };
     }
@@ -300,7 +361,7 @@ export class SharedCopy {
     if (!bots.every((id) => levels[id] === "write")) return { status: 403, error: "You can watch this bot, not act for it. Ask the owner for Write.", code: MEMBER_READ_ONLY };
     // What only the owner does, whatever the level (cloud/members.ts botsTouched says the same).
     const thread = (id: unknown) => (typeof id === "string" ? c.data.state.sessions.find((x) => x.id === id) : undefined);
-    if ((act.act === "reply" || act.act === "dismiss" || (act.act === "compact" && "sessionId" in act)) && threadOwnersOnly(thread(act.sessionId), admin)) return { status: 403, error: ON_THEIR_MAC, code: MEMBER_OWNER_ONLY };
+    if ((act.act === "reply" || act.act === "dismiss" || (act.act === "compact" && "sessionId" in act)) && threadOwnersOnly(thread(act.sessionId), me)) return { status: 403, error: ON_THEIR_MAC, code: MEMBER_OWNER_ONLY };
     // The owner's app work: Your Apps at Write too (cloud/members.ts appWorkRefused).
     const appThread = act.act === "answer" ? thread(c.data.state.approvals?.find((x) => x.id === act.askId)?.threadId) : act.act === "reply" || act.act === "dismiss" || (act.act === "compact" && "sessionId" in act) ? thread(act.sessionId) : undefined;
     if (appThread && "app" in appThread && !!appThread.app && c.data.state.apps?.level !== "write") return { status: 403, error: APP_WORK_LINE, code: MEMBER_APPS_READ_ONLY };
@@ -311,7 +372,7 @@ export class SharedCopy {
     }
     if (act.act === "answer") {
       const a = c.data.state.approvals?.find((x) => x.id === act.askId);
-      const why = a ? askOwnersOnly(a, thread(a.threadId), admin) : null;
+      const why = a ? askOwnersOnly(a, thread(a.threadId), me) : null;
       // An Admin's to answer once the owner's Bops is new enough (ownerOld): said so, not "only the owner".
       if (why && role === "admin" && c.data.state.ownerOld && !askOwnersOnly(a!, thread(a!.threadId), true)) return { status: 409, error: OWNER_UPDATE_LINE, code: OWNER_BOPS_OLD };
       if (why === "logins") return { status: 403, error: THEIR_LOGINS, code: MEMBER_OWNER_ONLY };
@@ -423,7 +484,7 @@ export class SharedCopy {
 }
 
 /** What Bops Cloud answered an act (POST /v1/ws/<project>/act): its status (0: it didn't answer) and body. */
-export type ActResult = { status: number; body?: { ok?: boolean; macOn?: boolean; error?: string; code?: string } };
+export type ActResult = { status: number; body?: { ok?: boolean; macOn?: boolean; cloud?: boolean; error?: string; code?: string } };
 
 /** The words for an act Bops Cloud turned down, plain: its own where it says them, else by its status. */
 function actError(r: ActResult): string {
@@ -448,7 +509,9 @@ export async function actWith(copy: SharedCopy, act: MemberAct, key: string, me:
   copy.acting(key, act, me);
   const r = await send(JSON.stringify({ key, act })).catch((): ActResult => ({ status: 0 }));
   if (r.status === 202) {
-    copy.acted(key, r.body?.macOn ? "sending" : "waiting");
+    // An app's code: Bops Cloud deleted it (or said why not, on its removal) before it answered, so it's done now.
+    if (act.act === "deleteCode") copy.forget(key);
+    else copy.acted(key, r.body?.cloud ? "cloud" : r.body?.macOn ? "sending" : "waiting");
     void copy.refresh();
     return { ok: true, key, macOn: !!r.body?.macOn };
   }
@@ -456,7 +519,8 @@ export async function actWith(copy: SharedCopy, act: MemberAct, key: string, me:
   copy.failed(key, error);
   // No access at all (the workspace, not something in it): what a read would drop it for.
   if ((r.status === 404 && r.body?.error === "No such workspace") || r.status === 401) copy.gone();
-  else if (r.body?.code === MEMBER_READ_ONLY) void copy.refresh();
+  // Read again where the copy is behind: a bot taken down to Read, or something done or changed meanwhile.
+  else if (r.body?.code === MEMBER_READ_ONLY || r.body?.code === NOT_WAITING) void copy.refresh();
   return { ok: false, status: r.status, error, ...(r.body?.code ? { code: r.body.code } : {}) };
 }
 
@@ -478,6 +542,20 @@ const bopsLine = (m: Message) => m.role === "system" && typeof m.text === "strin
 const onTheirMac = (text: string) => text.replace(/ · on your Mac\b/g, " · on the owner's Mac");
 
 /**
+ * The keys a bot of the copy may use (Bot.keys, shown to someone with Keys), with what the user switched for it that the
+ * owner's Bops hasn't kept yet (a "key" act on its way or waiting) as switched, oldest first.
+ */
+export function switchedKeys(b: Record<string, unknown>, acts: PendingAct[]): string[] {
+  let keys = Array.isArray(b.keys) ? b.keys.filter((k): k is string => typeof k === "string") : [];
+  for (const p of [...acts].sort((x, y) => x.at - y.at)) {
+    if (p.state === "failed" || p.act.act !== "key" || p.act.botId !== b.id) continue;
+    const { name, on } = p.act;
+    keys = [...keys.filter((k) => k !== name), ...(on ? [name] : [])];
+  }
+  return keys;
+}
+
+/**
  * The state the window is shown while a shared workspace is open: the user's own (their account,
  * Settings, the vault sheet: all theirs), with every workspace's bots, chats, threads, routines, watches
  * and messages replaced by the shared one's, under its own id (sharedWsId) so nothing of it is ever
@@ -490,8 +568,29 @@ export function viewState(own: AppState, open: SharedOpen, data: SharedWsState, 
   // The site each bot works on, when the owner gave the user Your Apps (cloud/ws-slice.ts sitesOf): read as the owner's are (siteOf).
   // Where its chat is answered (an Admin's Settings shows the switch: chat-switch.tsx), as Bops Cloud mirrors it.
   const chatOn = s.workspace?.chatOn === "cloud" || s.workspace?.chatOn === "mac" ? { chatOn: s.workspace.chatOn as "cloud" | "mac" } : {};
-  const workspace: Workspace = { id: ws, name: open.name, createdAt: Number(s.workspace?.createdAt) || 0, ...(s.sites ? { botSites: s.sites } : {}), ...chatOn, ...(s.workspace?.chatAuto === true ? { chatAuto: true } : {}) };
-  const bots = s.bots.map((b) => ({ computerStatus: "none", role: "", color: "#0A0A0A", isMain: false, ...b, workspaceId: ws }) as unknown as Bot);
+  // The org chart, for someone who may change it (cloud/ws-slice.ts sharedSlice): the chart draws it as the owner's does.
+  const chain = s.chain && typeof s.chain === "object" ? { chain: s.chain as unknown as Workspace["chain"] } : {};
+  // Why it can't answer now (an Admin's: cloud/ws-slice.ts ADMIN_WORKSPACE), said under the switch.
+  const t = s.workspace?.chatTrouble as Record<string, unknown> | undefined;
+  const chatTrouble = t && typeof t === "object" && typeof t.note === "string" ? { chatTrouble: { note: t.note, ...(typeof t.botId === "string" ? { botId: t.botId } : {}), at: Number(t.at) || 0 } } : {};
+  const workspace: Workspace = {
+    id: ws,
+    name: open.name,
+    createdAt: Number(s.workspace?.createdAt) || 0,
+    ...(s.sites ? { botSites: s.sites } : {}),
+    ...chatOn,
+    ...chain,
+    ...(s.workspace?.chatAuto === true ? { chatAuto: true } : {}),
+    ...(s.workspace?.chatAutoOff === true ? { chatAutoOff: true } : {}),
+    ...chatTrouble,
+  };
+  // A bot's keys, for someone with Keys: as switched here until the owner's Bops has it (switchedKeys).
+  const bots = s.bots.map((b) => {
+    const { keys: _keys, ...rest } = b;
+    void _keys;
+    const keys = s.keys ? switchedKeys(b, acts) : [];
+    return { computerStatus: "none", role: "", color: "#0A0A0A", isMain: false, ...rest, ...(keys.length ? { keys } : {}), workspaceId: ws } as unknown as Bot;
+  });
   const ids = new Set(bots.map((b) => b.id));
   // Who's typing, from the stream's moods: the owner's Bops says a bot typing in a chat as "thinking" there
   // (live-core.ts localMoods), so a teammate sees the dots the owner sees, not a reply that lands whole.
@@ -512,12 +611,13 @@ export function viewState(own: AppState, open: SharedOpen, data: SharedWsState, 
       ...t,
       ...(stopping.has(t.id) && !t.stopAsked ? { stopAsked: "Stopping" } : {}),
       ...(typeof t.title === "string" ? { title: onTheirMac(t.title) } : {}),
-      ...(typeof t.error === "string" ? { error: ownerVoice(t.error) } : {}),
+      // A thread stopped for the owner's credit says whose credit it is, as the chat does (ownerCredit).
+      ...(typeof t.error === "string" ? { error: ownerVoice(ownerCredit(t.error)) } : {}),
       replies: [...(Array.isArray(t.replies) ? t.replies : []).map((r) => (typeof r.note === "string" ? { ...r, note: ownerVoice(r.note) } : r)), ...mine],
       steps: (Array.isArray(t.steps) ? t.steps : []).map((st) => (typeof st.detail === "string" && BOPS_STEPS.has(st.tool) ? { ...st, detail: ownerVoice(st.detail, searched(st.detail)) } : st)),
     };
   });
-  const routines = (s.routines as unknown as Routine[]).map((r) => (typeof r.last?.error === "string" ? { ...r, last: { ...r.last, error: ownerVoice(r.last.error) } } : r));
+  const routines = (s.routines as unknown as Routine[]).map((r) => (typeof r.last?.error === "string" ? { ...r, last: { ...r.last, error: ownerVoice(ownerCredit(r.last.error)) } } : r));
   const watches = (s.watches ?? []) as unknown as Watch[];
   // And the owner's calls to a bot (their card: "You: …"), and a bot's line about the owner's credit.
   const messages = (data.messages as unknown as Message[]).map((raw) => {
@@ -541,7 +641,7 @@ export function viewState(own: AppState, open: SharedOpen, data: SharedWsState, 
   const chatIds = new Set(chats.map((c) => c.id));
   for (const p of acts)
     if (p.act.act === "chat" && chatIds.has(p.act.chatId))
-      messages.push({ id: `acting_${p.key}`, chatId: p.act.chatId, role: "user", text: p.act.text, at: p.at, ...(p.act.replyTo ? { replyTo: p.act.replyTo } : {}), member: { ...p.me, ref: p.key }, memberSend: sendOf(p) });
+      messages.push({ id: `acting_${p.key}`, chatId: p.act.chatId, role: "user", text: p.act.text, at: p.at, ...(p.act.replyTo ? { replyTo: p.act.replyTo } : {}), ...(p.act.files?.length ? { files: p.act.files } : {}), member: { ...p.me, ref: p.key }, memberSend: sendOf(p) });
   // (A watch's heads-up, "Heads up, something new in <window> on your Mac: “…”" or "Heads up, <site> changed. It looks like what
   // you're watching for: …" (watches.ts tell), and the digest, "While you were busy:" (attention.ts flush): the owner's Mac, what
   // the owner watches for, the owner who was busy. The window's title, the news and what's watched for stay as written.)
@@ -648,6 +748,21 @@ export function viewState(own: AppState, open: SharedOpen, data: SharedWsState, 
       ...(s.ownerOld && open.role === "admin" ? { ownerOld: true as const } : {}),
       // The owner's computer's operating system (cloud/ws-slice.ts ownerPlatformOf), so the window names it as it is.
       ...(s.platform === "win32" || s.platform === "darwin" || s.platform === "linux" ? { platform: s.platform } : {}),
+      ...(s.adminPublish && open.role === "admin" ? { adminPublish: true as const } : {}),
+      // The owner made them the same as themself here, and what that opens goes through (cloud/ws-slice.ts sharedSlice).
+      ...(s.coOwner && open.role === "admin" ? { coOwner: true as const } : {}),
+      // Its apps' GitHub production, at Your Apps Write, for whoever has the power of Publish (cloud/ws-slice.ts sharedSlice).
+      ...(s.appGithub && s.apps?.level === "write" ? { appGithub: true as const } : {}),
+      // At Your Apps Write: the kinds its apps' own computers do now (a workspace where everything goes through the cloud),
+      // and Remove, for someone who may (cloud/ws-slice.ts sharedSlice).
+      ...(Array.isArray(s.appJobs) && s.apps?.level === "write" ? { appJobs: s.appJobs.filter((x) => typeof x === "string") } : {}),
+      ...(s.appRemove && s.apps?.level === "write" ? { appRemove: true as const } : {}),
+      // Keys (cloud/ws-slice.ts keysOf): whether they manage this workspace's keys, whether the owner's Bops takes their
+      // bots' key switches, and the switches on their way or not gone (keys.tsx).
+      ...(s.keys ? { keys: true as const, ...(s.keyActs ? { keyActs: true as const } : {}) } : {}),
+      ...(s.keys && acts.some((x) => x.act.act === "key")
+        ? { keySends: acts.flatMap((x) => (x.act.act === "key" ? [{ key: x.key, botId: x.act.botId, name: x.act.name, on: x.act.on, state: x.state, ...(x.error ? { error: x.error } : {}) }] : [])) }
+        : {}),
       ...(data.you ? { you: data.you } : {}),
       // Your Apps, when the owner gave it (cloud/ws-slice.ts appsFor), and what the user did to them that hasn't landed.
       ...(s.apps ? { apps: s.apps } : {}),
@@ -655,6 +770,11 @@ export function viewState(own: AppState, open: SharedOpen, data: SharedWsState, 
       ...(s.groups ? { groups: s.groups } : {}),
       // An Admin's: the bots whose screen opens here, by id only (the computers' ids stay in this copy: sharedScreen).
       ...(open.role === "admin" && s.screens && Object.keys(s.screens).length ? { screens: Object.keys(s.screens).filter((id) => ids.has(id)) } : {}),
+      // Its bots' How I work changes on their way, for the box (bot-panel.tsx HowIWork): Saved only once the copy has them.
+      ...(acts.some((x) => x.act.act === "persona") ? { personaActs: acts.flatMap((x) => (x.act.act === "persona" ? [{ key: x.key, botId: x.act.botId, state: x.state, ...(x.error ? { error: x.error } : {}) }] : [])) } : {}),
+      // What they may change here (cloud/member-access.ts Power), whether the owner's Bops takes it, and their changes on their way or not gone.
+      ...(Array.isArray(s.can) && s.can.length ? { can: s.can.filter((x) => typeof x === "string"), ...(s.changes ? { changes: true as const } : {}) } : {}),
+      ...(acts.some((x) => x.act.act === "change") ? { changeActs: acts.flatMap((x) => (x.act.act === "change" ? [{ key: x.key, path: x.act.path, state: x.state, ...(x.error ? { error: x.error } : {}) }] : [])) } : {}),
       ...(s.apps && acts.some((x) => isAppAct(x.act)) ? { appActs: acts.filter((x) => isAppAct(x.act)).map((x) => ({ key: x.key, act: x.act as MemberAppAct, at: x.at, state: x.state, ...(x.error ? { error: x.error } : {}) })) } : {}),
     },
     // What of the user's own is worth a chime meanwhile: their own news still reaches them (lib/pings.ts).

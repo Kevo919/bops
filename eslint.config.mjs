@@ -30,6 +30,8 @@ const eslintConfig = defineConfig([
     "vendor/**",
     // React and Tailwind, prebuilt for apps bots make (scripts/build-made-app-runtime.sh).
     "public/made-apps/**",
+    // The two-person stack's throwaway pieces (scripts/dev-two-person.mjs): sam's dev build and the stack's state.
+    ".scratch/**",
   ]),
 ]);
 
