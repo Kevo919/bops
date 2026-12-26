@@ -27,12 +27,13 @@ if (!existsSync(join(root, ".next", "BUILD_ID"))) {
 const { chromium } = await import("playwright");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Where usage counts, errors and new versions of the original would go. */
-const MAKER = /(^|\.)(posthog\.com|sentry\.io|segment\.(io|com)|mixpanel\.com|amplitude\.com|google-analytics\.com|googletagmanager\.com|datadoghq\.com|vercel-insights\.com|telemetry\.nextjs\.org|bops\.bot)$/i;
+/** Where usage counts, errors and new versions of the original would go, and the usage counts of the libraries in it. */
+const MAKER = /(^|\.)(posthog\.com|sentry\.io|segment\.(io|com)|mixpanel\.com|amplitude\.com|google-analytics\.com|googletagmanager\.com|datadoghq\.com|vercel-insights\.com|telemetry\.nextjs\.org|telemetry\.composio\.dev|bops\.bot)$/i;
 /** Every other address this copy may ask for by itself, and why. */
 const KNOWN = [
   [/^www\.orgo\.ai$/, "Orgo, which runs the bots' computers and the sign in"],
   [/^bops\.orgo\.ai$/, "Bops Cloud, asked only when Bops isn't self-hosted"],
+  [/^backend\.composio\.dev$/, "the apps you connect, with your own Composio key"],
   [/^logos\.composio\.dev$/, "the pictures of the apps you can connect"],
   [/^registry\.npmjs\.org$/, "the newest version of the agents you run (Claude Code, Codex)"],
 ];
@@ -198,7 +199,7 @@ const STATE = {
 let app;
 try {
   // ---- self-hosted, in use ------------------------------------------------------------------------------------------
-  app = await start({ BOPS_SELF_HOSTED: "1", ORGO_API_KEY: "sk_orgo_fake_quiet", BOPS_ORGO_ORIGIN: `http://127.0.0.1:${orgoPort}`, OLLAMA_BASE_URL: `http://127.0.0.1:${modelPort}/v1` }, STATE);
+  app = await start({ BOPS_SELF_HOSTED: "1", ORGO_API_KEY: "sk_orgo_fake_quiet", BOPS_ORGO_ORIGIN: `http://127.0.0.1:${orgoPort}`, OLLAMA_BASE_URL: `http://127.0.0.1:${modelPort}/v1`, COMPOSIO_API_KEY: "ck_fake_quiet" }, STATE);
   // Signed in, as the window does it (the made-up Orgo approves at once): the owner's own bots, chats and routines load.
   await app.call("/api/auth/start", { method: "POST", body: "{}" });
   await sleep(1500);
