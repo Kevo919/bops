@@ -33,6 +33,7 @@ const MAKER = /(^|\.)(posthog\.com|sentry\.io|segment\.(io|com)|mixpanel\.com|am
 const KNOWN = [
   [/^www\.orgo\.ai$/, "Orgo, which runs the bots' computers and the sign in"],
   [/^bops\.orgo\.ai$/, "Bops Cloud, asked only when Bops isn't self-hosted"],
+  [/^api\.github\.com$/, "where Codex, which runs the bots' jobs on a PC or Mac, is downloaded from when it isn't there"],
   [/^backend\.composio\.dev$/, "the apps you connect, with your own Composio key"],
   [/^logos\.composio\.dev$/, "the pictures of the apps you can connect"],
   [/^registry\.npmjs\.org$/, "the newest version of the agents you run (Claude Code, Codex)"],
