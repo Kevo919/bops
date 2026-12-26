@@ -142,9 +142,9 @@ const MODULES = [
   {
     id: "privacy",
     name: "Usage data",
-    help: "Counts sent to Orgo when signed in with Orgo (never what you or your bots write). Self-hosted sends nothing.",
+    help: "Off in this copy. Turned on, it sends counts to Orgo when signed in with Orgo (never what you or your bots write). Self-hosted sends nothing.",
     keys: [],
-    settings: [{ key: "telemetry", env: "BOPS_TELEMETRY", label: "Share usage data", type: "toggle", default: true }],
+    settings: [{ key: "telemetry", env: "BOPS_TELEMETRY", label: "Share usage data", type: "toggle", default: false }],
   },
 ];
 
