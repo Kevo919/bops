@@ -1517,7 +1517,7 @@ const verification = JSON.stringify({ type: "url_verification", challenge: "xyz"
 const slackSig = `v0=${createHmac("sha256", "slack_secret").update(`v0:${slackStamp}:${verification}`).digest("hex")}`;
 res = await SE.POST(request("/api/channels/slack/events", { "x-slack-request-timestamp": slackStamp, "x-slack-signature": slackSig }, verification));
 assert.deepEqual([res.status, await res.json()], [200, { challenge: "xyz" }]);
-res = await SE.POST(request("/api/channels/slack/events", { "x-slack-request-timestamp": slackStamp, "x-slack-signature": `${slackSig.slice(0, -2)}00` }, verification));
+res = await SE.POST(request("/api/channels/slack/events", { "x-slack-request-timestamp": slackStamp, "x-slack-signature": `${slackSig.slice(0, -2)}${slackSig.endsWith("00") ? "11" : "00"}` }, verification));
 assert.equal(res.status, 401);
 res = await SE.POST(request("/api/channels/slack/events", { "x-slack-request-timestamp": String(Number(slackStamp) - 600), "x-slack-signature": slackSig }, verification));
 assert.equal(res.status, 401, "stale");
