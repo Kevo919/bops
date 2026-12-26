@@ -256,6 +256,9 @@ jobs:
       - name: Chat error card (light and dark, desktop and phone)
         if: ${{ !cancelled() }}
         run: node scripts/test-chat-error-ui.mjs
+      - name: No usage data leaves this copy (the built app, every address it asks for written down)
+        if: ${{ !cancelled() }}
+        run: node scripts/test-no-usage-data.mjs
 
   android:
     if: github.repository != 'OrgoAI/bops'

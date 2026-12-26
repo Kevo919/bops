@@ -52,7 +52,7 @@ async function slack(method, token, body) {
   return j;
 }
 
-const cx = new Composio({ apiKey: get("COMPOSIO_API_KEY") });
+const cx = new Composio({ apiKey: get("COMPOSIO_API_KEY"), allowTracking: false });
 const step = process.argv[2];
 
 if (step === "create") {

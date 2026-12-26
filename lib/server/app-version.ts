@@ -10,14 +10,15 @@ import { onRunner } from "./persist";
 export const appVersion = (): string | undefined => process.env.BOPS_APP_VERSION || undefined;
 
 /**
- * Whether this Mac may send usage events at all (README, Privacy): a production build of the app,
- * or BOPS_TELEMETRY=1 on another; never self-hosted or on a hosted server (BOPS_DATABASE_URL), and
- * never with BOPS_TELEMETRY=0 or DO_NOT_TRACK=1. The account's own switch is checked on top of this.
+ * Whether this Mac may send usage events at all (README, Privacy): only where its owner turned them on
+ * (BOPS_TELEMETRY=1, or Settings, Usage data). In this copy they're off until then, where OrgoAI's own
+ * releases have them on. Never self-hosted or on a hosted server (BOPS_DATABASE_URL), and never with
+ * DO_NOT_TRACK=1. The account's own switch is checked on top of this.
  */
 export function telemetryHere(): boolean {
   const env = process.env;
-  if (env.BOPS_SELF_HOSTED === "1" || env.BOPS_DATABASE_URL || env.BOPS_TELEMETRY === "0" || env.DO_NOT_TRACK === "1") return false;
-  return env.NODE_ENV === "production" || env.BOPS_TELEMETRY === "1";
+  if (env.BOPS_SELF_HOSTED === "1" || env.BOPS_DATABASE_URL || env.DO_NOT_TRACK === "1") return false;
+  return env.BOPS_TELEMETRY === "1";
 }
 
 /** This build's id (Next's .next/BUILD_ID beside the server), read once; undefined when there's none or it isn't one. */

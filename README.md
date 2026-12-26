@@ -312,6 +312,8 @@ npm run lint
 
 ## Privacy
 
+**This copy sends no usage events until you turn them on** (Settings, Usage data, or `BOPS_TELEMETRY=1`); `scripts/test-no-usage-data.mjs` checks it on the built app. What follows is what they are once on.
+
 Signed in with Orgo, Bops sends Orgo usage events through PostHog, the analytics service orgo.ai uses: the app opening, a bot being made, a message sent or a task finished (counted, never read), a plan changing, and errors in Bops' own code (the error's type and where in Bops' code it happened, never its message). They are tied to your Orgo account and never include what you or your bots write, say or see: no messages, emails, files, contacts, phone numbers, web addresses, screens or keys. Like orgo.ai, the app's window also sends device details: OS, screen size, time zone, a device id and approximate location from your IP. Bops doesn't record your screen or your sessions. Turn it off for all your Macs in **Settings → You → Share usage data**, or on one Mac with `BOPS_TELEMETRY=0` or `DO_NOT_TRACK=1` in `~/Library/Application Support/Bops/.env.local`. The one-Mac setting stops what that Mac sends and what Bops Cloud sends for it; account events Bops Cloud sees on its own (AI credit running out, a plan changing, a number your plan set up) stop only with the Settings switch. Self-hosted (`BOPS_SELF_HOSTED=1`), Bops sends nothing. Every event and property is listed in [`cloud/analytics-rules.ts`](cloud/analytics-rules.ts). See Orgo's [Privacy Policy](https://www.orgo.ai/privacy) and [subprocessors](https://www.orgo.ai/subprocessors).
 
 ## Security

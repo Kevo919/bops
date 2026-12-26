@@ -77,7 +77,7 @@ function cx() {
   live.tagged?.clear();
   live.client = via
     ? new Composio({ apiKey: via.key, baseURL: via.url, defaultHeaders: { Authorization: `Bearer ${via.key}`, ...appHeaders() }, allowTracking: false, disableVersionCheck: true })
-    : new Composio({ apiKey: process.env.COMPOSIO_API_KEY, disableVersionCheck: true });
+    : new Composio({ apiKey: process.env.COMPOSIO_API_KEY, allowTracking: false, disableVersionCheck: true });
   live.clientKey = key;
   return live.client;
 }

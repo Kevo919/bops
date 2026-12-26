@@ -94,10 +94,10 @@
 #   enabled: true
 
 # Usage data. Counts sent to Orgo when signed in with Orgo (never what you or your bots write).
-# Self-hosted sends nothing.
+# Off in this copy until it's turned on. Self-hosted sends nothing.
 # privacy:
 #   enabled: true
-#   telemetry: true               # Share usage data
+#   telemetry: false              # Share usage data
 
 # Your own MCP servers (Model Context Protocol), for bots to use as tools. Each is a command that
 # speaks MCP over stdio. A bot gets them when you pick them on its settings page (its AI section's
