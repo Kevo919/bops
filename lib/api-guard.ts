@@ -1,6 +1,7 @@
-import { createHash, timingSafeEqual } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { timingSafeEqual } from "node:crypto";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { ended, hashCode, readDevices, readUsed, type LastUsed, type PairedDevice } from "./paired-devices";
 import { routineHookPath } from "./routine-hook";
 
 /**
@@ -33,35 +34,93 @@ import { routineHookPath } from "./routine-hook";
  */
 
 /*
- * A paired phone (the Bops Android app, lib/server/remote.ts) carries its pairing code as the bops_remote
- * cookie (or x-bops-remote). The code's hash is in .data/remote.json, read again whenever that file
- * changes, so unpairing or pairing again locks the old code out at once. With it, a request may come
- * from any address (the phone reaches this server over Tailscale or the internet), and counts as the
- * app's own for the window check below; what only the Bops window may do still asks again in its route.
+ * A paired phone (the Bops Android app, lib/server/remote.ts) carries its own pairing code as the bops_remote
+ * cookie (or x-bops-remote). Up to five devices, each with a code of its own; their hashes are in .data/remote.json
+ * (lib/paired-devices.ts), read again whenever that file changes, so removing one or pairing it again locks its old code
+ * out at once. One that isn't used for 90 days stops working. With a code, a request may come from any address (the
+ * phone reaches this server over Tailscale or the internet), and counts as the app's own for the window check below;
+ * what only the Bops window may do still asks again in its route.
  * BOPS_REQUIRE_REMOTE=1 (a server on the internet, such as a VPS) lets nothing else in.
  */
-const REMOTE_FILE = () => join(process.cwd(), ".data", "remote.json");
-const remote = { mtime: -1, hash: "" };
-function pairedHash() {
-  try {
-    const m = statSync(REMOTE_FILE()).mtimeMs;
-    if (m !== remote.mtime) {
-      remote.mtime = m;
-      remote.hash = String((JSON.parse(readFileSync(REMOTE_FILE(), "utf8")) as { hash?: string }).hash ?? "");
+const inData = (name: string) => join(process.cwd(), ".data", name);
+/** A file of .data as it was last read, read again when it changed. Missing, or one `read` throws on: `none`. */
+function kept<T>(name: string, read: (text: string) => T, none: T) {
+  let stamp = "";
+  let value = none;
+  return () => {
+    let now = "";
+    try {
+      const st = statSync(inData(name));
+      now = `${st.mtimeMs}:${st.size}:${st.ino}`;
+    } catch {}
+    if (now === stamp) return value;
+    stamp = now;
+    value = none;
+    try {
+      if (now) value = read(readFileSync(inData(name), "utf8"));
+    } catch {
+      // Not read again until it changes.
     }
+    return value;
+  };
+}
+const devices = kept<PairedDevice[]>("remote.json", readDevices, []);
+const lastUsed = kept<LastUsed>("remote-used.json", readUsed, {});
+/** A use is noted at most this often: enough for "Last used" and for the 90 days, without a write for every call. */
+const NOTE_EVERY_MS = 10 * 60_000;
+/** What this server noted itself, for when the file can't be written. */
+const noted = new Map<string, number>();
+function noteUse(id: string, now: number) {
+  if (now - Math.max(lastUsed()[id] ?? 0, noted.get(id) ?? 0) < NOTE_EVERY_MS) return;
+  noted.set(id, now);
+  try {
+    const tmp = inData(`remote-used.json.${process.pid}.tmp`);
+    writeFileSync(tmp, JSON.stringify({ ...lastUsed(), [id]: now }), { mode: 0o600 });
+    renameSync(tmp, inData("remote-used.json"));
   } catch {
-    remote.mtime = -1;
-    remote.hash = "";
+    // The use still counts while this server runs (noted).
   }
-  return remote.hash;
 }
 /** A cookie's value as the request carries it (the first of that name), or undefined. */
 const cookieOf = (request: Request, name: string) => new RegExp(`(?:^|;\\s*)${name}=([^;]*)`).exec(request.headers.get("cookie") ?? "")?.[1];
+const codeOf = (request: Request) => cookieOf(request, "bops_remote") ?? request.headers.get("x-bops-remote") ?? "";
 function fromPhone(request: Request) {
-  const want = pairedHash();
-  const code = cookieOf(request, "bops_remote") ?? request.headers.get("x-bops-remote") ?? "";
-  if (!/^[0-9a-f]{64}$/.test(want) || code.length < 32) return false;
-  return timingSafeEqual(Buffer.from(createHash("sha256").update(code, "utf8").digest("hex")), Buffer.from(want));
+  const code = codeOf(request);
+  if (code.length < 32) return false;
+  const got = Buffer.from(hashCode(code));
+  // Every device is looked at every time, each in constant time: how long it takes says nothing about which one it was.
+  let found: PairedDevice | undefined;
+  for (const d of devices()) if (timingSafeEqual(got, Buffer.from(d.hash))) found = d;
+  if (!found) return false;
+  const now = Date.now();
+  const used = { ...lastUsed() };
+  if (noted.has(found.id)) used[found.id] = Math.max(used[found.id] ?? 0, noted.get(found.id)!);
+  if (ended(found, used, now)) return false;
+  noteUse(found.id, now);
+  return true;
+}
+
+/*
+ * Wrong codes: after 20 from one address in 10 minutes, that address hears "wait a minute" instead of the usual no.
+ * Only for calls that are turned down anyway: a device with a good code is never kept out by another one's wrong codes
+ * (behind Tailscale's own proxy, every device comes from the same address), and the Bops window isn't counted.
+ */
+const WRONG_MOST = 20;
+const WRONG_WITHIN_MS = 10 * 60_000;
+const WRONG_WAIT_MS = 60_000;
+const wrong = new Map<string, { since: number; count: number; until: number }>();
+/** How long this address has to wait now, in ms, after one more wrong code from it (0: it doesn't). */
+function wrongCode(address: string, now: number): number {
+  const w = wrong.get(address) ?? { since: now, count: 0, until: 0 };
+  if (w.until > now) return w.until - now;
+  if (now - w.since >= WRONG_WITHIN_MS) Object.assign(w, { since: now, count: 0 });
+  w.count++;
+  if (w.count > WRONG_MOST) Object.assign(w, { since: now, count: 0, until: now + WRONG_WAIT_MS });
+  // The address that came last goes last, and only the newest 500 are kept.
+  wrong.delete(address);
+  wrong.set(address, w);
+  if (wrong.size > 500) wrong.delete(wrong.keys().next().value!);
+  return w.until > now ? w.until - now : 0;
 }
 const REQUIRE_REMOTE = process.env.BOPS_REQUIRE_REMOTE === "1";
 
@@ -107,11 +166,19 @@ const ours = (name: string) => LOOPBACK.has(name) || PUBLIC.has(name) || (HOSTED
 
 /** Why this call to the API is turned down (its answer), or null when it may go on. */
 export function refused(request: Request): Response | null {
+  const phone = fromPhone(request);
+  const no = turnedDown(request, phone);
+  const token = process.env.BOPS_UI_TOKEN;
+  if (!no || phone || !codeOf(request) || (token && fromWindow(request, token))) return no;
+  const wait = wrongCode((request.headers.get("x-forwarded-for") ?? "").split(",").at(-1)!.trim() || "unknown", Date.now());
+  return wait ? Response.json({ error: "Too many wrong pairing codes. Wait a minute, then try again." }, { status: 429, headers: { "retry-after": String(Math.ceil(wait / 1000)) } }) : no;
+}
+
+function turnedDown(request: Request, phone: boolean): Response | null {
   const host = request.headers.get("host") ?? "";
   const origin = request.headers.get("origin");
   const path = new URL(request.url).pathname;
   const method = request.method.toUpperCase();
-  const phone = fromPhone(request);
   if (!phone && !ours(hostname(host)) && !TAILNET_PATHS.has(path) && !routineHookPath(method, path)) return new Response("Not allowed", { status: 403 });
   if (origin) {
     let from = "";

@@ -20,10 +20,11 @@ const STUBS = {
   "server-only": stub("export {};"),
   "@/lib/server/owner-email": stub("export const fromThisMac = () => true;"),
   "@/lib/server/ui-token": stub("export const fromBopsWindow = () => true;"),
+  "@/lib/server/store": stub("export const getState = () => ({ bots: [] }); export const addMessage = () => {};"),
   "@/lib/server/remote": stub(
-    "export const pair = () => (globalThis.__remote.paired = true, 'x'.repeat(43));" +
-      "export const unpair = () => { globalThis.__remote.paired = false; };" +
-      "export const pairing = () => (globalThis.__remote.paired ? { hash: 'h', created: 1 } : null);" +
+    "export const pair = () => (globalThis.__remote.paired = true, { code: 'x'.repeat(43), name: 'Phone' });" +
+      "export const unpair = () => (globalThis.__remote.paired = false, true);" +
+      "export const pairedDevices = () => ({ devices: globalThis.__remote.paired ? [{ id: 'd_1', name: 'Phone', created: 1, used: null, ends: 8e12, ended: false }] : [] });" +
       "export const addresses = () => globalThis.__remote.addresses;" +
       "export const tailscaleState = () => globalThis.__remote.tailscale ?? { installed: false, connected: false, needsLogin: false };",
   ),
@@ -105,7 +106,7 @@ globalThis.fetch = async (input, init = {}) => {
   calls.push(`${init.method ?? "GET"} ${path}`);
   if (!window_) return new Response(JSON.stringify({ error: "A phone can only be paired in the Bops app." }), { status: 403 });
   const method = init.method ?? "GET";
-  return route[method](new Request(`http://localhost:3210${path}`, { method }));
+  return route[method](new Request(`http://localhost:3210${path}`, { method, body: init.body }));
 };
 
 let passed = 0;
@@ -273,7 +274,7 @@ await test("paired but the address went away: the Tailscale step shows, and Pair
   globalThis.__remote = { paired: true, addresses: NONE };
   const m = await mount();
   assert.ok(step(m.box, 2)?.querySelector('[data-tailscale="missing"]'), "step 2 says what to do");
-  assert.ok([...m.box.querySelectorAll("button")].find((b) => b.textContent.trim() === "Pair again").disabled);
+  for (const label of ["Pair again", "Pair another"]) assert.ok([...m.box.querySelectorAll("button")].find((b) => b.textContent.trim() === label).disabled, label);
   assert.match(step(m.box, 3).textContent, /No QR yet: step 2/);
   await m.done();
 });

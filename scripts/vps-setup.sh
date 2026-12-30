@@ -268,7 +268,7 @@ echo "== Your phone"
 if [ ! -f "$home/.data/remote.json" ]; then
   sudo -u bops node scripts/pair-phone.mjs
 else
-  echo "   A phone is paired already. To pair a new one: sudo -u bops node $home/scripts/pair-phone.mjs"
+  echo "   A phone is paired already. To pair one more (each has a code of its own): sudo -u bops node $home/scripts/pair-phone.mjs"
 fi
 
 if [ "$tailscale_mode" = "1" ]; then

@@ -100,6 +100,9 @@ jobs:
       - name: Phone pairing (Your phone) tests
         if: ${{ !cancelled() }}
         run: node scripts/test-easy-pairing.mjs
+      - name: Paired devices tests (each phone its own code, 90 days, a wait after wrong codes)
+        if: ${{ !cancelled() }}
+        run: node --conditions=react-server scripts/test-paired-devices.mjs
       - name: Agent Skill folder import tests
         if: ${{ !cancelled() }}
         run: node scripts/test-import-agent-skills.mjs

@@ -16,7 +16,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "./lib/api-guard") specifier = "./lib/api-guard.ts";
-    if (specifier === "./routine-hook") specifier = "./routine-hook.ts";
+    if (specifier === "./routine-hook" || specifier === "./paired-devices") specifier += ".ts";
     return next(specifier === "next/server" ? "next/server.js" : specifier, context);
   },
 });

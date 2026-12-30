@@ -53,7 +53,7 @@ For either of the first two, install **Tailscale** on your phone and sign in to 
    - You can also scan the QR code with the phone's camera instead. It opens the app with the address filled in, and the app asks before connecting.
 3. Bops opens on your phone. Allow notifications if it asks, so it can tell you when a bot needs you.
 
-The code is shown only once. If you lose it, pair again: that also cancels the old code right away. **Unpair** in Bops' Settings cancels it too.
+The code is shown only once. If you lose it, press **Pair again** beside that phone in Bops' Settings: that also cancels its old code right away. **Remove** cancels it too. Each device has a code of its own, up to five (**Pair another**), and one that isn't used for 90 days stops working.
 
 You can add more servers later (your PC and the Hostinger server, for example). Tap **Saved servers** on the setup screen, or **Servers · <name>** at the top of the app, then **Add server**.
 

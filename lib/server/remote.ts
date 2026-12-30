@@ -1,46 +1,112 @@
 import "server-only";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { ended, endsAt, hashCode, MOST_DEVICES, readDevices, readUsed, writeDevices, type LastUsed, type PairedDevice } from "@/lib/paired-devices";
 import { dataRoot } from "./user-paths";
 
 /**
- * A phone paired with this Bops (the Bops Android app): it reaches this server from another device,
- * over Tailscale or the internet, with a pairing code. Only a hash of the code is kept here
- * (.data/remote.json), so the file can't be used to get in; the code itself is shown once, when the
- * user pairs, in the Bops window. Pairing again makes a new code and the old one stops working at once,
- * and unpairing removes it. proxy.ts checks it on every request (the phone sends it as its bops_remote
- * cookie); what only the Bops window may do (Full access, a bot's settings) still needs the window.
+ * The phones and tablets paired with this Bops (the Bops Android app): each reaches this server from another
+ * device, over Tailscale or the internet, with a pairing code of its own. Only a hash of each code is kept here
+ * (.data/remote.json, lib/paired-devices.ts), so the file can't be used to get in; the code itself is shown once, when
+ * the user pairs, in the Bops window. Up to five. Pairing one again makes a new code for it and its old one stops
+ * working at once; removing it does too, and leaves the others as they are. One that isn't used for 90 days ends.
+ * proxy.ts checks the code on every request (the phone sends it as its bops_remote cookie) and notes when each device
+ * was last used; what only the Bops window may do (Full access, a bot's settings) still needs the window.
  */
 
 const file = () => join(dataRoot(), "remote.json");
+const usedFile = () => join(dataRoot(), "remote-used.json");
 
-export type Pairing = { hash: string; created: number };
+function save(path: string, text: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o600 });
+  renameSync(tmp, path);
+}
 
-export const hashCode = (code: string) => createHash("sha256").update(code, "utf8").digest("hex");
-
-export function pairing(): Pairing | null {
+/** The devices as kept, or `broken` when the file is there and can't be read: then no device gets in. */
+function read(): { devices: PairedDevice[]; broken: boolean } {
+  if (!existsSync(file())) return { devices: [], broken: false };
   try {
-    return existsSync(file()) ? (JSON.parse(readFileSync(file(), "utf8")) as Pairing) : null;
+    return { devices: readDevices(readFileSync(file(), "utf8")), broken: false };
   } catch {
-    return null;
+    return { devices: [], broken: true };
   }
 }
-
-/** A new code (256 random bits): the one paired phone uses it from now on. */
-export function pair(): string {
-  const code = randomBytes(32).toString("base64url");
-  mkdirSync(dirname(file()), { recursive: true });
-  const tmp = `${file()}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ hash: hashCode(code), created: Date.now() } satisfies Pairing), { mode: 0o600 });
-  renameSync(tmp, file());
-  return code;
+const readLastUsed = (): LastUsed => (existsSync(usedFile()) ? readUsed(readFileSync(usedFile(), "utf8")) : {});
+/** Notes a use, or forgets a device's (null). */
+function setUsed(changes: Record<string, number | null>) {
+  const used = readLastUsed();
+  for (const [id, at] of Object.entries(changes))
+    if (at === null) delete used[id];
+    else used[id] = at;
+  save(usedFile(), JSON.stringify(used));
+}
+function keep(devices: PairedDevice[]) {
+  if (devices.length) save(file(), writeDevices(devices));
+  else rmSync(file(), { force: true });
 }
 
-export const unpair = () => rmSync(file(), { force: true });
+/** A device as Settings shows it: never its hash. */
+export type DeviceView = { id: string; name: string; created: number; used: number | null; ends: number; ended: boolean };
+
+/** The paired devices, oldest first, and why there are none when their file can't be read. */
+export function pairedDevices(): { devices: DeviceView[]; problem?: string } {
+  const { devices, broken } = read();
+  if (broken) return { devices: [], problem: "The list of paired devices can't be read, so none of them can connect. Pair each one again." };
+  const now = Date.now();
+  // One from before devices had an end date: its 90 days start now.
+  const start = devices.filter((d) => endsAt(d, readLastUsed()) === null);
+  if (start.length) setUsed(Object.fromEntries(start.map((d) => [d.id, now])));
+  const used = readLastUsed();
+  return {
+    devices: devices.map((d) => ({ id: d.id, name: d.name, created: d.created, used: used[d.id] ?? null, ends: endsAt(d, used) ?? now, ended: ended(d, used, now) })),
+  };
+}
+
+/** A name as typed, on one line and short; "Phone", "Phone 2" and so on when it's empty or taken by another device. */
+function nameFor(asked: string | undefined, others: PairedDevice[]) {
+  const name = (asked ?? "").replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 40).trim() || "Phone";
+  const taken = new Set(others.map((d) => d.name.toLowerCase()));
+  if (!taken.has(name.toLowerCase())) return name;
+  for (let n = 2; ; n++) if (!taken.has(`${name} ${n}`.toLowerCase())) return `${name} ${n}`;
+}
+
+/**
+ * A new code (256 random bits) for one more device, or for one that's paired already (`again`, its id: its old code stops
+ * working at once). Devices that ended make room. `error`: nothing changed.
+ */
+export function pair(o: { name?: string; again?: string } = {}): { code: string; name: string } | { error: string } {
+  const { devices, broken } = read();
+  const used = readLastUsed();
+  const now = Date.now();
+  const old = o.again === undefined ? undefined : devices.find((d) => d.id === o.again);
+  if (o.again !== undefined && !old) return { error: "That device isn't paired anymore." };
+  const others = devices.filter((d) => d !== old && !ended(d, used, now));
+  if (others.length >= MOST_DEVICES) return { error: `${MOST_DEVICES} devices are paired already. Remove one first.` };
+  // A list that can't be read is set aside, not written over.
+  if (broken) renameSync(file(), `${file()}.broken`);
+  const code = randomBytes(32).toString("base64url");
+  const name = nameFor(o.name?.trim() ? o.name : old?.name, others);
+  keep([...others, { id: `d_${randomBytes(6).toString("hex")}`, name, hash: hashCode(code), created: now }]);
+  const gone = devices.filter((d) => !others.includes(d) && Object.hasOwn(used, d.id));
+  if (gone.length) setUsed(Object.fromEntries(gone.map((d) => [d.id, null])));
+  return { code, name };
+}
+
+/** Removes one device: it stops working at once, the others go on. False when it isn't there. */
+export function unpair(id: string): boolean {
+  const { devices } = read();
+  const left = devices.filter((d) => d.id !== id);
+  if (left.length === devices.length) return false;
+  keep(left);
+  setUsed({ [id]: null });
+  return true;
+}
 
 /**
  * Where a phone can reach this server: its Tailscale address first (100.64.0.0/10, reachable from

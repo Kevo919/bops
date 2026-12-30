@@ -133,7 +133,7 @@ The public way, for its part, refuses to start when anything else holds 80 or 44
 
 ## 5. Pair your phone
 
-On the server: `cd ~/bops && node scripts/pair-phone.mjs`. It prints a pairing code once. In the Bops app on your phone, enter `https://bops.example.com` and that code. Run it again to pair a new phone (the old code stops working), or with `--off` to unpair.
+On the server: `cd ~/bops && node scripts/pair-phone.mjs`. It prints a pairing code once. In the Bops app on your phone, enter `https://bops.example.com` and that code. Run it again to pair one more device, up to five, each with a code of its own (`--name Tablet` names it). `--list` shows them with when each was last used, `--off "Phone 2"` removes one, and `--off` alone removes them all. A device that isn't used for 90 days stops working.
 
 ## What the paired phone can do here
 

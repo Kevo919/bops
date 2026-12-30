@@ -808,9 +808,17 @@ function FullAccessCard({ items }: { items: Items }) {
 
 type Tailscale = { installed: boolean; connected: boolean; needsLogin: boolean; backend?: string };
 
+/** One paired phone or tablet (lib/server/remote.ts pairedDevices). */
+type Device = { id: string; name: string; created: number; used: number | null; ends: number; ended: boolean };
+
 type Remote = {
   paired: boolean;
   created: number | null;
+  devices?: Device[];
+  /** How many can be paired at once. */
+  most?: number;
+  /** Why none is paired when their list can't be read. */
+  problem?: string;
   code?: string;
   qr?: string | null;
   addresses: { tailnet: string[]; home: string[]; public: string | null };
@@ -865,18 +873,63 @@ export function usePhonePairable(ask = true) {
 
 const link = "break-all font-medium text-ink underline underline-offset-2";
 
+const day = (at: number) => new Date(at).toLocaleDateString();
+/** When a device was last used, to the day ("just now" within the quarter hour its uses are noted in). */
+function lastUsed(d: Device) {
+  if (d.used === null) return "Not used yet";
+  if (Date.now() - d.used < 15 * 60_000) return "Last used just now";
+  return `Last used ${day(d.used) === day(Date.now()) ? "today" : day(d.used)}`;
+}
+
+/** One paired device: when it was last used, when it ends if it isn't, and Pair again and Remove, each asked in place first. */
+function DeviceRow({ d, canPair, onAgain, onRemove }: { d: Device; canPair: boolean; onAgain: () => void; onRemove: () => void }) {
+  const [asking, setAsking] = useState<"remove" | "again" | null>(null);
+  return (
+    <li data-device={d.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px] leading-5">
+      <div className="flex min-w-0 flex-1 basis-40 flex-col">
+        <span className="font-semibold [overflow-wrap:anywhere]">{d.name}</span>
+        <span className="text-pencil">{d.ended ? "Stopped after 90 days without use. Pair it again to use it." : `${lastUsed(d)}. Stops working on ${day(d.ends)} if it isn't used before then.`}</span>
+      </div>
+      {asking ? (
+        <div role="alertdialog" aria-label={asking === "remove" ? `Remove ${d.name}` : `Pair ${d.name} again`} className="flex flex-col gap-1.5">
+          <span>{asking === "remove" ? `Remove? ${d.name} stops reaching Bops at once.` : `Pair again? ${d.name} stops working at once, until you enter the new code on it.`}</span>
+          <div className="flex gap-1.5">
+            <button onClick={() => (setAsking(null), asking === "remove" ? onRemove() : onAgain())} className={dark}>
+              {asking === "remove" ? "Remove" : "Pair again"}
+            </button>
+            <button onClick={() => setAsking(null)} className={light}>
+              Keep
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex gap-1.5">
+          <button onClick={() => setAsking("again")} disabled={!canPair} title={canPair ? undefined : "Do step 2 first: Tailscale"} className={light}>
+            Pair again
+          </button>
+          <button onClick={() => setAsking("remove")} className={light}>
+            Remove
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
 /**
  * The Bops Android app (lib/server/remote.ts), set up in three steps on one screen: get the app, get
  * Tailscale on both, pair. Pairing shows a big QR code the Bops app scans (Scan QR code) or the phone's
- * camera opens. The code is shown once, right after pairing; pairing again makes a new one and the phone
- * paired before stops working, and so does Unpair (each asked first). Never a home-network address.
+ * camera opens. The code is shown once, right after pairing. Up to five devices, each with a code of its own:
+ * Pair another leaves the rest as they are, and Pair again and Remove are for one device. Never a home-network address.
  */
 export function PhoneCard() {
   const [r, setR] = useState<Remote | null>(null);
   const [code, setCode] = useState<string | null>(null);
   const [qr, setQr] = useState<string | null>(null);
-  // Unpair and Pair again lock out the phone paired now at once: each is asked in place first.
-  const [asking, setAsking] = useState<"unpair" | "again" | null>(null);
+  // Pair another asks what to call it first (null: not asked).
+  const [name, setName] = useState<string | null>(null);
+  // What the code on screen is for.
+  const [codeFor, setCodeFor] = useState<string | null>(null);
   // help=1: the app and Tailscale QR codes too, made only while this is open.
   const load = useCallback(() => void fetch("/api/remote?help=1").then((x) => (x.ok ? x.json() : null)).then(setR).catch(() => {}), []);
   const [refused, setRefused] = useState<string | null>(null);
@@ -884,17 +937,24 @@ export function PhoneCard() {
   if (!r) return null;
   // Never a home-network (plain http) address: the code would cross the wifi unencrypted.
   const where = r.addresses.public ?? r.addresses.tailnet[0] ?? null;
-  const pairNow = async () => {
-    const res = await post("/api/remote", {});
-    const body = (await res.json().catch(() => null)) as (Remote & { error?: string }) | null;
+  const devices = r.devices ?? [];
+  const working = devices.filter((d) => !d.ended).length;
+  const full = working >= (r.most ?? 5);
+  const pairNow = async (o: { name?: string; again?: string } = {}) => {
+    const res = await post("/api/remote", o);
+    const body = (await res.json().catch(() => null)) as (Remote & { name?: string; error?: string }) | null;
     // The server pairs only with an address a phone can use: without one it says so, and nothing changed.
     setRefused(res.ok ? null : (body?.error ?? "Couldn't pair. Try again."));
-    if (body?.code) setCode(body.code);
+    setCode(body?.code ?? null);
+    setCodeFor(body?.name ?? null);
     setQr(body?.qr ?? null);
+    if (res.ok) setName(null);
     load();
   };
-  const unpairNow = async () => {
-    await post("/api/remote", {}, "DELETE");
+  const removeNow = async (d: Device) => {
+    const res = await post("/api/remote", { id: d.id }, "DELETE");
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    setRefused(res.ok ? null : (body?.error ?? "Couldn't remove it. Try again."));
     setCode(null);
     setQr(null);
     load();
@@ -980,28 +1040,32 @@ export function PhoneCard() {
             <span>
               Pairing code: <code className="select-all break-all font-mono">{code}</code>
             </span>
-            <span className="text-pencil">This code is shown only now. Anyone with it can use your bots, so keep it to yourself.</span>
+            <span className="text-pencil">This code is for {codeFor ?? "this device"} and is shown only now. Anyone with it can use your bots, so keep it to yourself.</span>
           </div>
         ) : !where ? (
           <span data-no-address>
             No QR yet: {r.tailscale?.installed && r.tailscale.needsLogin
               ? "Tailscale on this computer is not signed in (step 2). Sign in there, press Check again, then press Pair."
               : "step 2 isn't finished yet; this computer has no address your phone can reach."}{" "}
-            Then press {r.paired ? "Pair again" : "Pair a phone"}, and a QR code shows here for the Bops app to scan.
+            Then press {r.paired ? "Pair another" : "Pair a phone"}, and a QR code shows here for the Bops app to scan.
           </span>
         ) : r.paired ? (
-          <span>Your phone is paired. To use a different phone, press Pair again.</span>
+          <span>Your phone is paired. To add another phone or tablet, press Pair another.</span>
         ) : (
           <span>Press Pair a phone. A big QR code shows here for the Bops app to scan.</span>
-        )}
-        {refused && !code && (
-          <span role="alert" className="text-[color:var(--ht-b00020)]">
-            {refused}
-          </span>
         )}
       </Step>
     </ol>
   );
+  const list = devices.length > 0 && (
+    <ul aria-label="Paired devices" className="flex flex-col gap-3">
+      {devices.map((d) => (
+        <DeviceRow key={d.id} d={d} canPair={!!where} onAgain={() => void pairNow({ again: d.id })} onRemove={() => void removeNow(d)} />
+      ))}
+    </ul>
+  );
+  const showGuide = !r.paired || !!code || !where;
+  const said = (refused && !code) || r.problem;
   return (
     <Card
       icon={ICONS.phone}
@@ -1011,38 +1075,58 @@ export function PhoneCard() {
       tone={r.paired ? "ok" : "off"}
       status={
         r.paired
-          ? `Paired ${r.created ? new Date(r.created).toLocaleDateString() : ""}`.trim()
+          ? `${working === 1 ? "1 device" : `${working} devices`} paired, each with a code of its own.`
           : where
             ? "Not paired. Three steps below."
             : "Not paired. Install Tailscale on this computer and your phone first (step 2)."
       }
-      // Paired with nothing new to show and an address to use: the steps stay out of the way until Pair again.
-      below={!r.paired || code || !where ? guide : undefined}
+      // Paired with nothing new to show and an address to use: the steps stay out of the way until another code is made.
+      below={
+        list || showGuide || said ? (
+          <div className="flex flex-col gap-4">
+            {said && (
+              <span role="alert" className="text-[12.5px] leading-5 text-[color:var(--ht-b00020)]">
+                {refused && !code ? refused : r.problem}
+              </span>
+            )}
+            {list}
+            {showGuide && guide}
+          </div>
+        ) : undefined
+      }
     >
-      {asking && r.paired ? (
-        <div role="alertdialog" aria-label={asking === "unpair" ? "Unpair your phone" : "Pair a new phone"} className="flex flex-col gap-1.5 text-[12.5px] leading-5">
-          <span>{asking === "unpair" ? "Unpair? Your phone stops reaching Bops at once." : "Pair again? The phone paired now stops working at once, until you enter the new code on it."}</span>
+      {name !== null && r.paired ? (
+        <form
+          aria-label="Pair another device"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void pairNow({ name });
+          }}
+          className="flex flex-col gap-1.5 text-[12.5px] leading-5"
+        >
+          <label className="flex flex-col gap-1">
+            What is it?
+            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} placeholder="Phone, tablet" autoFocus className="min-w-0 rounded-lg border border-[color:var(--h-e6e6e3)] bg-white px-2 py-1" />
+          </label>
           <div className="flex gap-1.5">
-            <button onClick={() => (setAsking(null), void (asking === "unpair" ? unpairNow() : pairNow()))} className={dark}>
-              {asking === "unpair" ? "Unpair" : "Pair again"}
+            <button type="submit" className={dark}>
+              Pair it
             </button>
-            <button onClick={() => setAsking(null)} className={light}>
-              Keep
+            <button type="button" onClick={() => setName(null)} className={light}>
+              Cancel
             </button>
           </div>
-        </div>
+        </form>
       ) : (
-        <div className="flex gap-1.5">
-          {/* Nothing to pair with until there's an address a phone can use (step 2): never a "Paired" no phone can reach. */}
-          <button onClick={() => (r.paired ? setAsking("again") : void pairNow())} disabled={!where} title={where ? undefined : "Do step 2 first: Tailscale"} className={r.paired ? light : dark}>
-            {r.paired ? "Pair again" : "Pair a phone"}
-          </button>
-          {r.paired && (
-            <button onClick={() => setAsking("unpair")} className={light}>
-              Unpair
-            </button>
-          )}
-        </div>
+        /* Nothing to pair with until there's an address a phone can use (step 2): never a "Paired" no phone can reach. */
+        <button
+          onClick={() => (r.paired ? setName("") : void pairNow())}
+          disabled={!where || full}
+          title={!where ? "Do step 2 first: Tailscale" : full ? `${working} devices are paired. Remove one first.` : undefined}
+          className={r.paired ? light : dark}
+        >
+          {r.paired ? "Pair another" : "Pair a phone"}
+        </button>
       )}
     </Card>
   );
