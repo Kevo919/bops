@@ -7,7 +7,9 @@
 //   page to where they opened from; the panel to the list when it opened from there), at least 40 px square, and no control of the screen lies past the window's edge;
 // - the page asks to go edge to edge (viewport-fit=cover) and keeps clear of a notch (env(safe-area-inset-*));
 // - at 1280x800 (the owner's window, as the Windows app opens it) it is the three columns as before: the sidebar 340 px
-//   beside the chat and the panel, Settings' nav 240 px beside its place, nothing narrow.
+//   beside the chat and the panel, Settings' nav 240 px beside its place, nothing narrow;
+// - there, Settings, Your phone lists the phone paired before, pairs a tablet beside it (both get in), and removes it (the
+//   phone still gets in).
 //
 // It runs the production build (`npx next build` first; it is not built here) with `next start` in a scratch folder (its
 // own .data, HOME and UI token, every other file of the repo linked in), a made-up Orgo on 127.0.0.1 for the sign in, and
@@ -138,6 +140,8 @@ const server = spawn(process.execPath, [join(root, "node_modules", "next", "dist
     BOPS_ORGO_ORIGIN: `http://127.0.0.1:${orgoPort}`,
     NEXT_TELEMETRY_DISABLED: "1",
     BOPS_TELEMETRY: "0",
+    // An address a phone could use, so Your phone can pair (nothing calls it).
+    BOPS_PUBLIC_URL: "https://bops.example.test",
   },
   stdio: ["ignore", "pipe", "pipe"],
 });
@@ -495,6 +499,37 @@ try {
     assert.equal(Math.round(nav.width), 240);
     assert.equal(await p.locator("main[data-settings-pane]").isVisible(), true, "the place isn't beside the nav");
     assert.equal(await p.locator("[data-settings-pane-back]").count(), 0);
+    assert.deepEqual(desk.errors, []);
+  });
+
+  await check("desktop 1280: Your phone lists the phone paired before, pairs a tablet beside it and removes it", async () => {
+    const p = desk.page;
+    const getsIn = async (code) => (await fetch(`${BASE}/api/state`, { headers: { cookie: `bops_remote=${code}` } })).status;
+    await p.locator('[data-settings-nav="phone"]').click();
+    const row = (name) => p.locator(`[data-device="${name}"]`);
+    await row("Phone").waitFor({ state: "visible" });
+    assert.match(await row("Phone").innerText(), /Last used just now\. Stops working on /);
+    await wellLaid(p, "desktop-your-phone");
+    await p.getByRole("button", { name: "Pair another", exact: true }).click();
+    await p.getByLabel("What is it?").fill("Kitchen tablet");
+    await wellLaid(p, "desktop-your-phone-name");
+    await p.getByRole("button", { name: "Pair it", exact: true }).click();
+    await row("Kitchen tablet").waitFor({ state: "visible" });
+    await p.locator('[data-qr="Pairing QR code"]').waitFor({ state: "visible" });
+    await wellLaid(p, "desktop-your-phone-code");
+    const code = (await p.locator("code").allInnerTexts()).find((t) => /^[\w-]{43}$/.test(t));
+    assert.ok(code, "no code on the screen");
+    assert.equal(await getsIn(code), 200, "the tablet");
+    assert.equal(await getsIn(phoneCode), 200, "the phone from before");
+    await row("Kitchen tablet").getByRole("button", { name: "Remove", exact: true }).click();
+    await wellLaid(p, "desktop-your-phone-remove");
+    await row("Kitchen tablet").getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click();
+    await row("Kitchen tablet").waitFor({ state: "detached" });
+    assert.equal(await getsIn(code), 403, "removed, and still in");
+    assert.equal(await getsIn(phoneCode), 200, "the phone from before, after the tablet went");
+    await p.emulateMedia({ colorScheme: "dark" });
+    await settle(p);
+    await wellLaid(p, "desktop-your-phone-dark");
     assert.deepEqual(desk.errors, []);
   });
 } finally {

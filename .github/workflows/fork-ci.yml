@@ -250,6 +250,16 @@ jobs:
       - name: Narrow window (phone) layout tests
         if: ${{ !cancelled() }}
         run: node scripts/test-mobile-layout.mjs
+        env:
+          SHOTS: ${{ runner.temp }}/screens
+      - name: Keep the pictures of each screen (made-up bots and chats)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Windows wording on the screens (no Mac words on a PC, scripts/test-windows-wording.mjs)
         if: ${{ !cancelled() }}
         run: node scripts/test-windows-wording.mjs
